@@ -2,7 +2,8 @@
 
 #include "keel/bigint.h"
 #include "keel/core.h"
-#include "keel/optional.h"
+#include "keel/error.h"
+#include "keel/result.h"
 #include "keel/string.h"
 
 namespace keel::bignum {
@@ -18,30 +19,43 @@ namespace keel::bignum {
 class Rational {
 public:
     Rational() noexcept = default;
-    Rational(i64 v) noexcept;
-    Rational(u64 v) noexcept;
+
+    template <typename A>
+        requires IsSame<RemoveCv<A>, Allocator>
+    explicit Rational(A* alloc) noexcept : m_num(alloc), m_den(i64{1}, alloc) {}
+
+    Rational(i64 v, Allocator* alloc = nullptr) noexcept;
+    Rational(u64 v, Allocator* alloc = nullptr) noexcept;
 
     template <typename T>
-        requires(IsIntegral<T> && !IsSame<RemoveCv<T>, bool> && IsSigned<T> && !IsSame<RemoveCv<T>, i64>)
-    Rational(T v) noexcept : Rational(as<i64>(v)) {}
+        requires(IsIntegral<T> && !IsSame<RemoveCv<T>, bool> && IsSigned<T> &&
+                 !IsSame<RemoveCv<T>, i64>)
+    Rational(T v, Allocator* alloc = nullptr) noexcept : Rational(as<i64>(v), alloc) {}
 
     template <typename T>
-        requires(IsIntegral<T> && !IsSame<RemoveCv<T>, bool> && IsUnsigned<T> && !IsSame<RemoveCv<T>, u64>)
-    Rational(T v) noexcept : Rational(as<u64>(v)) {}
+        requires(IsIntegral<T> && !IsSame<RemoveCv<T>, bool> && IsUnsigned<T> &&
+                 !IsSame<RemoveCv<T>, u64>)
+    Rational(T v, Allocator* alloc = nullptr) noexcept : Rational(as<u64>(v), alloc) {}
 
     // q must be non-zero (KEEL_ASSERT in debug). Moves sign to numerator and reduces by gcd.
     Rational(BigInt p, BigInt q);
 
+    // Fallible constructor returning ErrorCode::Singular if q == 0.
+    static Result<Rational> make(BigInt p, BigInt q);
+
+    [[nodiscard]] Allocator* allocator() const noexcept { return m_num.allocator(); }
+
     // Strict parse: "<bigint>" or "<signed bigint>/<unsigned bigint>".
-    // Denominator zero or malformed input returns false.
-    [[nodiscard]] static bool try_parse(Rational& out, StringRef s);
+    // Denominator zero or malformed input returns InvalidArgument / Singular.
+    static Result<Rational> parse(StringRef s, Allocator* alloc = nullptr);
 
     // Exact decimal / scientific notation parse (e.g. "0.1", "-3.14", ".5", "1.25e-6", "42").
     // Rejects whitespace or malformed strings.
-    [[nodiscard]] static bool try_parse_decimal(Rational& out, StringRef s);
+    static Result<Rational> parse_decimal(StringRef s, Allocator* alloc = nullptr);
 
     // Exact lossless rational value of a finite IEEE-754 double (m * 2^e).
-    [[nodiscard]] static Rational from_f64_bits(f64 v);
+    // Returns InvalidArgument if `v` is NaN or +/-Infinity.
+    static Result<Rational> from_f64_bits(f64 v, Allocator* alloc = nullptr);
 
     // Correctly rounded IEEE-754 double (single rounding for normals and subnormals;
     // scale-invariant for arbitrary bit lengths).
@@ -57,16 +71,17 @@ public:
     [[nodiscard]] BigInt ceil() const;
     [[nodiscard]] BigInt trunc() const;
 
-    // Reciprocal 1 / (*this). Returns kNullOpt when zero.
-    [[nodiscard]] Optional<Rational> inv() const;
+    // Reciprocal 1 / (*this). Returns ErrorCode::Singular when zero.
+    Result<Rational> inv() const;
 
-    [[nodiscard]] bool fits_i64(i64& out) const noexcept; // denominator 1, numerator fits
+    [[nodiscard]] bool fits_i64() const noexcept; // denominator 1, numerator fits
+    Result<i64> to_i64() const noexcept;
 
     // Content hash mixing numerator and denominator.
     [[nodiscard]] u64 hash_bits() const noexcept;
 
     [[nodiscard]] static Rational pow_u64(const Rational& base, u64 exp);
-    [[nodiscard]] static Optional<Rational> pow_i64(const Rational& base, i64 exp);
+    static Result<Rational> pow_i64(const Rational& base, i64 exp);
 
     [[nodiscard]] String to_string(Allocator* alloc = nullptr) const; // "p" if den == 1, else "p/q"
 

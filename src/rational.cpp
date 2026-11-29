@@ -1,6 +1,8 @@
-#include <keel/core.h>
-#include <keel/math.h>
-#include <keel/rational.h>
+#include "keel/rational.h"
+
+#include "keel/arena.h"
+#include "keel/core.h"
+#include "keel/math.h"
 
 namespace keel::bignum {
 
@@ -10,19 +12,17 @@ constexpr i64 kMaxDecimalExponent = 100000;
 
 } // namespace
 
-Rational Rational::from_f64_bits(f64 v) {
-    KEEL_ASSERT(keel::is_finite(v));
-    if (!keel::is_finite(v)) return Rational();
+Result<Rational> Rational::from_f64_bits(f64 v, Allocator* alloc) {
+    if (!keel::is_finite(v)) return ErrorCode::InvalidArgument;
     i32 e = 0;
     const f64 f = keel::frexp(v, &e); // v == f * 2^e, f in [0.5, 1)
-    // f has at most 53 significand bits (incl. hidden bit), so f * 2^53 is an exact integer.
     const i64 m = as<i64>(f * 9007199254740992.0);
-    if (m == 0) return Rational(); // +-0.0
+    if (m == 0) return Rational(alloc); // +-0.0
     const i32 shift = e - 53;
     if (shift >= 0) {
-        return Rational(BigInt(m) << as<usize>(shift), BigInt(i64{1}));
+        return Rational(BigInt(m, alloc) << as<usize>(shift), BigInt(i64{1}, alloc));
     }
-    return Rational(BigInt(m), BigInt(i64{1}) << as<usize>(-shift));
+    return Rational(BigInt(m, alloc), BigInt(i64{1}, alloc) << as<usize>(-shift));
 }
 
 f64 Rational::to_f64() const {
@@ -36,7 +36,6 @@ f64 Rational::to_f64() const {
         return m_num.is_negative() ? -v : v;
     }
 
-    // Fast overflow / underflow bounds before any multi-limb shifting.
     if (bn > bd + 1025) {
         return m_num.is_negative() ? -Limits<f64>::infinity() : Limits<f64>::infinity();
     }
@@ -44,10 +43,12 @@ f64 Rational::to_f64() const {
         return m_num.is_negative() ? -0.0 : 0.0;
     }
 
-    const BigInt n_abs = m_num.abs();
+    ArenaTemp scratch = get_scratch(allocator());
+    Allocator* salloc = scratch.allocator();
+
+    const BigInt n_abs = m_num.abs().clone(salloc);
     const BigInt& d_val = m_den;
 
-    // Find exact floor(log2(n_abs / d_val)), which is either (bn - bd) or (bn - bd - 1).
     i32 e = as<i32>(bn) - as<i32>(bd);
     if (e >= 0) {
         if (n_abs < (d_val << as<usize>(e))) --e;
@@ -62,17 +63,15 @@ f64 Rational::to_f64() const {
         return m_num.is_negative() ? -0.0 : 0.0;
     }
 
-    // Single rounding directly to target ULP (normal: e - 52; subnormal: -1074).
     const i32 lsb_exp = (e >= -1022) ? (e - 52) : -1074;
     const BigInt ns = (lsb_exp < 0) ? (n_abs << as<usize>(-lsb_exp)) : n_abs;
-    const BigInt ds = (lsb_exp > 0) ? (d_val << as<usize>(lsb_exp)) : d_val;
+    const BigInt ds = (lsb_exp > 0) ? (d_val.clone(salloc) << as<usize>(lsb_exp)) : d_val;
 
-    BigInt q;
-    BigInt r;
+    BigInt q(salloc);
+    BigInt r(salloc);
     BigInt::div_mod(ns, ds, q, r);
     u64 mant = q.low_limb();
 
-    // Exact round-to-nearest-even by comparing 2*r against ds.
     const BigInt two_r = r << 1;
     if (two_r > ds || (two_r == ds && (mant & 1ULL) != 0ULL)) {
         ++mant;
@@ -82,16 +81,24 @@ f64 Rational::to_f64() const {
     return m_num.is_negative() ? -scaled : scaled;
 }
 
-Rational::Rational(i64 v) noexcept : m_num(v), m_den(i64{1}) {}
+Rational::Rational(i64 v, Allocator* alloc) noexcept : m_num(v, alloc), m_den(i64{1}, alloc) {}
 
-Rational::Rational(u64 v) noexcept : m_num(v), m_den(i64{1}) {}
+Rational::Rational(u64 v, Allocator* alloc) noexcept : m_num(v, alloc), m_den(i64{1}, alloc) {}
 
-Rational::Rational(BigInt p, BigInt q) : m_num(keel::move(p)), m_den(keel::move(q)) { canonicalize(); }
+Rational::Rational(BigInt p, BigInt q) : m_num(keel::move(p)), m_den(keel::move(q)) {
+    canonicalize();
+}
+
+Result<Rational> Rational::make(BigInt p, BigInt q) {
+    if (q.is_zero()) return ErrorCode::Singular;
+    return Rational(keel::move(p), keel::move(q));
+}
 
 void Rational::canonicalize() {
     KEEL_ASSERT(!m_den.is_zero());
+    Allocator* alloc = m_num.allocator() ? m_num.allocator() : m_den.allocator();
     if (m_num.is_zero()) {
-        m_den = BigInt(i64{1});
+        m_den = BigInt(i64{1}, alloc);
         return;
     }
     if (m_den.is_negative()) {
@@ -112,29 +119,29 @@ BigInt Rational::trunc() const {
 
 BigInt Rational::floor() const {
     if (is_integer()) return m_num;
-    BigInt q;
-    BigInt r;
+    BigInt q(allocator());
+    BigInt r(allocator());
     BigInt::div_mod(m_num, m_den, q, r);
     if (r.is_negative()) {
-        q -= BigInt(i64{1});
+        q -= BigInt(i64{1}, allocator());
     }
     return q;
 }
 
 BigInt Rational::ceil() const {
     if (is_integer()) return m_num;
-    BigInt q;
-    BigInt r;
+    BigInt q(allocator());
+    BigInt r(allocator());
     BigInt::div_mod(m_num, m_den, q, r);
     if (!r.is_zero() && !r.is_negative()) {
-        q += BigInt(i64{1});
+        q += BigInt(i64{1}, allocator());
     }
     return q;
 }
 
-Optional<Rational> Rational::inv() const {
-    if (m_num.is_zero()) return kNullOpt;
-    Rational out;
+Result<Rational> Rational::inv() const {
+    if (m_num.is_zero()) return ErrorCode::Singular;
+    Rational out(allocator());
     if (m_num.is_negative()) {
         out.m_num = -m_den;
         out.m_den = -m_num;
@@ -146,7 +153,7 @@ Optional<Rational> Rational::inv() const {
 }
 
 Rational Rational::operator-() const {
-    Rational out;
+    Rational out(allocator());
     out.m_num = -m_num;
     out.m_den = m_den;
     return out;
@@ -181,7 +188,9 @@ bool operator==(const Rational& a, const Rational& b) noexcept {
 
 bool operator!=(const Rational& a, const Rational& b) noexcept { return !(a == b); }
 
-bool operator<(const Rational& a, const Rational& b) { return a.num() * b.den() < b.num() * a.den(); }
+bool operator<(const Rational& a, const Rational& b) {
+    return a.num() * b.den() < b.num() * a.den();
+}
 
 bool operator<=(const Rational& a, const Rational& b) { return !(b < a); }
 
@@ -190,63 +199,57 @@ bool operator>(const Rational& a, const Rational& b) { return b < a; }
 bool operator>=(const Rational& a, const Rational& b) { return !(a < b); }
 
 Rational Rational::pow_u64(const Rational& base, u64 exp) {
-    if (exp == 0ULL) return Rational(i64{1});
-    if (base.is_zero()) return Rational();
-    // Since gcd(|num|, den) == 1, gcd(|num|^exp, den^exp) == 1 (already canonical).
-    Rational out;
-    out.m_num = BigInt::pow_u64(base.m_num, exp);
-    out.m_den = BigInt::pow_u64(base.m_den, exp);
+    if (exp == 0ULL) return Rational(i64{1}, base.allocator());
+    if (base.is_zero()) return Rational(base.allocator());
+    Rational out(base.allocator());
+    out.m_num = BigInt::pow_u64(base.m_num, exp, base.allocator());
+    out.m_den = BigInt::pow_u64(base.m_den, exp, base.allocator());
     return out;
 }
 
-Optional<Rational> Rational::pow_i64(const Rational& base, i64 exp) {
-    if (exp == 0) return Rational(i64{1});
+Result<Rational> Rational::pow_i64(const Rational& base, i64 exp) {
+    if (exp == 0) return Rational(i64{1}, base.allocator());
     if (exp > 0) return pow_u64(base, as<u64>(exp));
-    if (base.is_zero()) return kNullOpt;
-    Optional<Rational> recip = base.inv();
-    if (!recip) return kNullOpt;
+    KEEL_TRY_ASSIGN(Rational recip, base.inv());
     const u64 uexp = ~as<u64>(exp) + 1ULL;
-    return pow_u64(*recip, uexp);
+    return pow_u64(recip, uexp);
 }
 
 u64 Rational::hash_bits() const noexcept {
-    return (num().hash_bits() * 0x9E3779B97F4A7C15ULL) ^ (den().hash_bits() + 0x165667B19E3779F9ULL);
+    return (num().hash_bits() * 0x9E3779B97F4A7C15ULL) ^
+           (den().hash_bits() + 0x165667B19E3779F9ULL);
 }
 
-bool Rational::fits_i64(i64& out) const noexcept {
-    if (den() != BigInt(i64{1})) return false;
-    return num().fits_i64(out);
+bool Rational::fits_i64() const noexcept { return to_i64().is_ok(); }
+
+Result<i64> Rational::to_i64() const noexcept {
+    if (!is_integer()) return ErrorCode::InvalidArgument;
+    return num().to_i64();
 }
 
 String Rational::to_string(Allocator* alloc) const {
-    if (den() == BigInt(i64{1})) return num().to_string(alloc);
+    if (is_integer()) return num().to_string(alloc);
     String out = num().to_string(alloc);
     out.push_back('/');
     out.append(den().to_string(alloc));
     return out;
 }
 
-bool Rational::try_parse(Rational& out, StringRef s) {
-    out = Rational();
+Result<Rational> Rational::parse(StringRef s, Allocator* alloc) {
     const usize slash = s.find('/');
     if (slash == kInvalidIndex) {
-        BigInt v;
-        if (!BigInt::try_parse(v, s)) return false;
-        out = Rational(keel::move(v), BigInt(i64{1}));
-        return true;
+        KEEL_TRY_ASSIGN(BigInt v, BigInt::parse(s, alloc));
+        return Rational(keel::move(v), BigInt(i64{1}, alloc));
     }
-    BigInt p;
-    BigInt q;
-    if (!BigInt::try_parse(p, s.substr(0, slash))) return false;
-    if (!BigInt::try_parse(q, s.substr(slash + 1))) return false;
-    if (q.is_zero() || q.is_negative()) return false;
-    out = Rational(keel::move(p), keel::move(q));
-    return true;
+    KEEL_TRY_ASSIGN(BigInt p, BigInt::parse(s.substr(0, slash), alloc));
+    KEEL_TRY_ASSIGN(BigInt q, BigInt::parse(s.substr(slash + 1), alloc));
+    if (q.is_negative()) return ErrorCode::InvalidArgument;
+    if (q.is_zero()) return ErrorCode::Singular;
+    return Rational(keel::move(p), keel::move(q));
 }
 
-bool Rational::try_parse_decimal(Rational& out, StringRef s) {
-    out = Rational();
-    if (s.empty()) return false;
+Result<Rational> Rational::parse_decimal(StringRef s, Allocator* alloc) {
+    if (s.empty()) return ErrorCode::InvalidArgument;
 
     usize i = 0;
     bool negative = false;
@@ -254,9 +257,10 @@ bool Rational::try_parse_decimal(Rational& out, StringRef s) {
         negative = (s[i] == '-');
         ++i;
     }
-    if (i >= s.size()) return false;
+    if (i >= s.size()) return ErrorCode::InvalidArgument;
 
-    String digits;
+    ArenaTemp scratch = get_scratch(alloc);
+    String digits(scratch.allocator());
     digits.reserve(s.size());
     bool saw_dot = false;
     usize frac_digits = 0;
@@ -274,46 +278,45 @@ bool Rational::try_parse_decimal(Rational& out, StringRef s) {
             break;
         }
     }
-    if (digits.empty()) return false;
+    if (digits.empty()) return ErrorCode::InvalidArgument;
 
     i64 exp10 = 0;
     if (i < s.size()) {
-        if (s[i] != 'e' && s[i] != 'E') return false;
+        if (s[i] != 'e' && s[i] != 'E') return ErrorCode::InvalidArgument;
         ++i;
         bool exp_neg = false;
         if (i < s.size() && (s[i] == '+' || s[i] == '-')) {
             exp_neg = (s[i] == '-');
             ++i;
         }
-        if (i >= s.size()) return false;
+        if (i >= s.size()) return ErrorCode::InvalidArgument;
         while (i < s.size()) {
             const char ch = s[i];
-            if (ch < '0' || ch > '9') return false;
+            if (ch < '0' || ch > '9') return ErrorCode::InvalidArgument;
             exp10 = exp10 * 10 + as<i64>(ch - '0');
-            if (exp10 > kMaxDecimalExponent) return false;
+            if (exp10 > kMaxDecimalExponent) return ErrorCode::Overflow;
             ++i;
         }
         if (exp_neg) exp10 = -exp10;
     }
 
-    BigInt mant;
-    if (!BigInt::try_parse(mant, digits)) return false;
-    if (mant.is_zero()) {
-        out = Rational();
-        return true;
-    }
+    KEEL_TRY_ASSIGN(BigInt mant, BigInt::parse(digits, alloc));
+    if (mant.is_zero()) return Rational(alloc);
 
-    if (frac_digits > as<usize>(kMaxDecimalExponent)) return false;
+    if (frac_digits > as<usize>(kMaxDecimalExponent)) return ErrorCode::Overflow;
     const i64 total_exp = exp10 - as<i64>(frac_digits);
-    if (total_exp > kMaxDecimalExponent || total_exp < -kMaxDecimalExponent) return false;
+    if (total_exp > kMaxDecimalExponent || total_exp < -kMaxDecimalExponent) {
+        return ErrorCode::Overflow;
+    }
 
     if (negative) mant = -mant;
     if (total_exp >= 0) {
-        out = Rational(mant * BigInt::pow_u64(BigInt(i64{10}), as<u64>(total_exp)), BigInt(i64{1}));
-    } else {
-        out = Rational(keel::move(mant), BigInt::pow_u64(BigInt(i64{10}), as<u64>(-total_exp)));
+        return Rational(
+            mant * BigInt::pow_u64(BigInt(i64{10}, alloc), as<u64>(total_exp), alloc),
+            BigInt(i64{1}, alloc));
     }
-    return true;
+    return Rational(keel::move(mant),
+                    BigInt::pow_u64(BigInt(i64{10}, alloc), as<u64>(-total_exp), alloc));
 }
 
 } // namespace keel::bignum

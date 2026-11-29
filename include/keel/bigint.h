@@ -2,9 +2,10 @@
 
 #include "keel/array.h"
 #include "keel/core.h"
+#include "keel/error.h"
 #include "keel/memory.h"
-#include "keel/optional.h"
 #include "keel/ref.h"
+#include "keel/result.h"
 #include "keel/string.h"
 
 namespace keel::bignum {
@@ -21,7 +22,8 @@ struct PrimeFactor;
 //
 // Division/modulo follow C truncated semantics:
 //   a == (a / b) * b + (a % b), |a % b| < |b|, sign(a % b) == sign(a) or 0.
-// Division by zero is a caller contract violation (KEEL_ASSERT in debug).
+// Division by zero in operator/ and operator% is a caller contract violation
+// (KEEL_ASSERT in debug); use checked_div_mod() for fallible division.
 //
 // Bitwise operators (~, &, |, ^, >>) follow infinite two's-complement
 // semantics matching Python int (e.g., ~x == -(x + 1), -5 >> 1 == -3).
@@ -29,30 +31,40 @@ struct PrimeFactor;
 class BigInt {
 public:
     BigInt() noexcept = default;
-    BigInt(i64 v) noexcept;
-    BigInt(u64 v) noexcept; // non-negative
+
+    template <typename A>
+        requires IsSame<RemoveCv<A>, Allocator>
+    explicit BigInt(A* alloc) noexcept : m_limbs(alloc) {}
+
+    BigInt(i64 v, Allocator* alloc = nullptr) noexcept;
+    BigInt(u64 v, Allocator* alloc = nullptr) noexcept; // non-negative
 
     template <typename T>
-        requires(IsIntegral<T> && !IsSame<RemoveCv<T>, bool> && IsSigned<T> && !IsSame<RemoveCv<T>, i64>)
-    BigInt(T v) noexcept : BigInt(as<i64>(v)) {}
+        requires(IsIntegral<T> && !IsSame<RemoveCv<T>, bool> && IsSigned<T> &&
+                 !IsSame<RemoveCv<T>, i64>)
+    BigInt(T v, Allocator* alloc = nullptr) noexcept : BigInt(as<i64>(v), alloc) {}
 
     template <typename T>
-        requires(IsIntegral<T> && !IsSame<RemoveCv<T>, bool> && IsUnsigned<T> && !IsSame<RemoveCv<T>, u64>)
-    BigInt(T v) noexcept : BigInt(as<u64>(v)) {}
+        requires(IsIntegral<T> && !IsSame<RemoveCv<T>, bool> && IsUnsigned<T> &&
+                 !IsSame<RemoveCv<T>, u64>)
+    BigInt(T v, Allocator* alloc = nullptr) noexcept : BigInt(as<u64>(v), alloc) {}
+
+    [[nodiscard]] Allocator* allocator() const noexcept { return m_limbs.allocator(); }
+    [[nodiscard]] BigInt clone(Allocator* alloc = nullptr) const;
 
     // Strict decimal parse: optional sign, one or more digits, no whitespace.
-    [[nodiscard]] static bool try_parse(BigInt& out, StringRef s);
+    static Result<BigInt> parse(StringRef s, Allocator* alloc = nullptr);
 
     // Strict base-N parse for base in [2, 36]: optional sign, one or more digits
     // (0-9, a-z/A-Z), no prefix, no whitespace.
-    [[nodiscard]] static bool try_parse_radix(BigInt& out, StringRef s, i32 base);
+    static Result<BigInt> parse_radix(StringRef s, i32 base, Allocator* alloc = nullptr);
 
     // Strict hexadecimal parse: optional sign, optional "0x"/"0X" prefix, one or more hex digits.
-    [[nodiscard]] static bool try_parse_hex(BigInt& out, StringRef s);
+    static Result<BigInt> parse_hex(StringRef s, Allocator* alloc = nullptr);
 
     // Unsigned binary byte deserialization (returns non-negative BigInt).
-    [[nodiscard]] static BigInt from_bytes_be(ArrayRef<u8> bytes);
-    [[nodiscard]] static BigInt from_bytes_le(ArrayRef<u8> bytes);
+    [[nodiscard]] static BigInt from_bytes_be(ByteRef bytes, Allocator* alloc = nullptr);
+    [[nodiscard]] static BigInt from_bytes_le(ByteRef bytes, Allocator* alloc = nullptr);
 
     [[nodiscard]] bool is_zero() const noexcept { return m_limbs.empty(); }
     [[nodiscard]] bool is_inline() const noexcept { return m_limbs.is_inline(); }
@@ -76,15 +88,19 @@ public:
     // Count of set bits in the magnitude |this| (matches Python int.bit_count()).
     [[nodiscard]] usize popcount() const noexcept;
 
-    [[nodiscard]] bool fits_i64(i64& out) const noexcept;
-    [[nodiscard]] bool fits_u64(u64& out) const noexcept;
+    [[nodiscard]] bool fits_i64() const noexcept;
+    [[nodiscard]] bool fits_u64() const noexcept;
+    Result<i64> to_i64() const noexcept;
+    Result<u64> to_u64() const noexcept;
 
     // Nearest IEEE-754 double (+/-INFINITY on overflow past 2^1024).
     [[nodiscard]] f64 to_f64() const noexcept;
 
     [[nodiscard]] String to_string(Allocator* alloc = nullptr) const;
-    [[nodiscard]] String to_string_radix(i32 base, bool uppercase = false, Allocator* alloc = nullptr) const;
-    [[nodiscard]] String to_hex(bool uppercase = false, bool prefix = false, Allocator* alloc = nullptr) const;
+    Result<String> to_string_radix(i32 base, bool uppercase = false,
+                                   Allocator* alloc = nullptr) const;
+    [[nodiscard]] String to_hex(bool uppercase = false, bool prefix = false,
+                                Allocator* alloc = nullptr) const;
 
     // Encodes the unsigned magnitude |this| in big-endian / little-endian byte order,
     // zero-padded to at least min_len bytes (returns empty array for 0 when min_len == 0).
@@ -127,51 +143,56 @@ public:
     [[nodiscard]] BigInt operator<<(usize bits) const;
     [[nodiscard]] BigInt operator>>(usize bits) const; // floor semantics for negatives
 
-    // Alias-safe truncated division with remainder.
+    // Alias-safe truncated division with remainder (`b` must be non-zero).
     static void div_mod(const BigInt& a, const BigInt& b, BigInt& q, BigInt& r);
+
+    // Fallible truncated division with remainder (returns ErrorCode::Singular if `b == 0`).
+    static Error checked_div_mod(const BigInt& a, const BigInt& b, BigInt& q, BigInt& r);
 
     // Canonical Euclidean modulo in [0, |m| - 1] (m != 0).
     [[nodiscard]] static BigInt mod_euclid(const BigInt& a, const BigInt& m);
 
-    [[nodiscard]] static BigInt gcd(const BigInt& a, const BigInt& b);         // non-negative result
-    [[nodiscard]] static BigInt lcm(const BigInt& a, const BigInt& b);         // non-negative result
+    [[nodiscard]] static BigInt gcd(const BigInt& a, const BigInt& b); // non-negative result
+    [[nodiscard]] static BigInt lcm(const BigInt& a, const BigInt& b); // non-negative result
 
     // Extended Euclidean algorithm: returns g = gcd(|a|, |b|) >= 0 with a*x + b*y == g.
     [[nodiscard]] static BigInt gcd_ext(const BigInt& a, const BigInt& b, BigInt& x, BigInt& y);
 
-    // Modular multiplicative inverse in [0, m - 1]. Returns kNullOpt if m <= 0 or gcd(a, m) != 1.
-    [[nodiscard]] static Optional<BigInt> inv_mod(const BigInt& a, const BigInt& m);
+    // Modular multiplicative inverse in [0, m - 1].
+    // Returns InvalidArgument if m <= 0, or Singular if gcd(a, m) != 1.
+    static Result<BigInt> inv_mod(const BigInt& a, const BigInt& m);
 
     // Modular exponentiation (base^exp mod mod) in [0, mod - 1].
-    // Supports negative exp when base is invertible modulo mod. Returns kNullOpt if mod <= 0 or not invertible.
-    [[nodiscard]] static Optional<BigInt> pow_mod(const BigInt& base, const BigInt& exp, const BigInt& mod);
+    // Supports negative exp when base is invertible modulo mod.
+    static Result<BigInt> pow_mod(const BigInt& base, const BigInt& exp, const BigInt& mod);
 
-    // Jacobi symbol (a / n) in {-1, 0, +1} for odd n > 0 (KEEL_ASSERT in debug).
-    [[nodiscard]] static i32 jacobi(const BigInt& a, const BigInt& n);
+    // Jacobi symbol (a / n) in {-1, 0, +1} for odd n > 0 (InvalidArgument otherwise).
+    static Result<i32> jacobi(const BigInt& a, const BigInt& n);
 
-    [[nodiscard]] static BigInt pow_u64(const BigInt& base, u64 exp);          // 0^0 == 1
+    [[nodiscard]] static BigInt pow_u64(const BigInt& base, u64 exp,
+                                        Allocator* alloc = nullptr); // 0^0 == 1
 
     // Miller-Rabin primality test. Deterministic for n < 2^64 (bases {2..37});
     // above 2^64 adds 38 fixed-stream bases (error < 4^-50).
     [[nodiscard]] static bool is_prime(const BigInt& n);
 
     // Canonical factorization of n >= 1 into ascending (prime, exponent) pairs.
-    // Deterministic (Pollard-Brent rho with fixed c-sequence).
-    [[nodiscard]] static Array<PrimeFactor> factorize(const BigInt& n, Allocator* alloc = nullptr);
+    // Returns InvalidArgument if n < 1.
+    static Result<Array<PrimeFactor>> factorize(const BigInt& n, Allocator* alloc = nullptr);
 
     // CSPRNG generators backed by keel::os_random_bytes.
     // random_bits(bits): uniform integer in [0, 2^bits - 1].
-    // random_below(upper): unbiased uniform integer in [0, upper - 1] (kNullOpt if upper <= 0).
-    // random_prime(bits): random probable prime with exact bit_length() == bits (kNullOpt if bits < 2).
-    [[nodiscard]] static Optional<BigInt> random_bits(usize bits);
-    [[nodiscard]] static Optional<BigInt> random_below(const BigInt& upper);
-    [[nodiscard]] static Optional<BigInt> random_prime(usize bits);
+    // random_below(upper): unbiased uniform integer in [0, upper - 1] (InvalidArgument if upper <= 0).
+    // random_prime(bits): random probable prime with exact bit_length() == bits (InvalidArgument if bits < 2).
+    static Result<BigInt> random_bits(usize bits, Allocator* alloc = nullptr);
+    static Result<BigInt> random_below(const BigInt& upper, Allocator* alloc = nullptr);
+    static Result<BigInt> random_prime(usize bits, Allocator* alloc = nullptr);
 
-    // Floor integer square root floor(sqrt(*this)). Returns kNullOpt for negatives.
-    [[nodiscard]] Optional<BigInt> isqrt() const;
+    // Floor integer square root floor(sqrt(*this)). Returns InvalidArgument for negatives.
+    Result<BigInt> isqrt(Allocator* alloc = nullptr) const;
 
-    // Exact integer square root (returns false for negatives and non-squares).
-    [[nodiscard]] bool sqrt_exact(BigInt& out) const;
+    // Exact integer square root (returns InvalidArgument for negatives and non-squares).
+    Result<BigInt> sqrt_exact(Allocator* alloc = nullptr) const;
 
     // Content hash for hash tables / hash-consing.
     [[nodiscard]] u64 hash_bits() const noexcept;
@@ -183,25 +204,28 @@ private:
         static constexpr usize kInlineCap = 2;
 
         LimbVec() noexcept = default;
+        explicit LimbVec(Allocator* alloc) noexcept : m_alloc(alloc) {}
 
         ~LimbVec() noexcept {
             if (!is_inline()) {
-                default_allocator()->free_array(m_heap, as<usize>(m_cap));
+                alloc_ptr()->free_array(m_heap, as<usize>(m_cap));
             }
         }
 
-        LimbVec(const LimbVec& o) : m_size(o.m_size) {
+        LimbVec(const LimbVec& o, Allocator* alloc = nullptr)
+            : m_alloc(alloc ? alloc : o.m_alloc), m_size(o.m_size) {
             if (o.m_size <= kInlineCap) {
                 m_cap = as<u32>(kInlineCap);
                 for (u32 i = 0; i < o.m_size; ++i) m_inline[i] = o.data()[i];
             } else {
                 m_cap = o.m_size;
-                m_heap = default_allocator()->alloc_array<u64>(as<usize>(m_cap));
+                m_heap = alloc_ptr()->alloc_array<u64>(as<usize>(m_cap));
                 for (u32 i = 0; i < o.m_size; ++i) m_heap[i] = o.m_heap[i];
             }
         }
 
-        LimbVec(LimbVec&& o) noexcept : m_size(o.m_size), m_cap(o.m_cap) {
+        LimbVec(LimbVec&& o) noexcept
+            : m_alloc(o.m_alloc), m_size(o.m_size), m_cap(o.m_cap) {
             if (o.is_inline()) {
                 for (u32 i = 0; i < o.m_size; ++i) m_inline[i] = o.m_inline[i];
             } else {
@@ -221,11 +245,11 @@ private:
                 m_size = o.m_size;
                 return *this;
             }
-            u64* fresh = default_allocator()->alloc_array<u64>(as<usize>(o.m_size));
+            u64* fresh = alloc_ptr()->alloc_array<u64>(as<usize>(o.m_size));
             const u64* src = o.data();
             for (u32 i = 0; i < o.m_size; ++i) fresh[i] = src[i];
             if (!is_inline()) {
-                default_allocator()->free_array(m_heap, as<usize>(m_cap));
+                alloc_ptr()->free_array(m_heap, as<usize>(m_cap));
             }
             m_heap = fresh;
             m_size = o.m_size;
@@ -236,8 +260,9 @@ private:
         LimbVec& operator=(LimbVec&& o) noexcept {
             if (this == &o) return *this;
             if (!is_inline()) {
-                default_allocator()->free_array(m_heap, as<usize>(m_cap));
+                alloc_ptr()->free_array(m_heap, as<usize>(m_cap));
             }
+            m_alloc = o.m_alloc;
             m_size = o.m_size;
             m_cap = o.m_cap;
             m_heap = nullptr;
@@ -252,6 +277,7 @@ private:
             return *this;
         }
 
+        [[nodiscard]] Allocator* allocator() const noexcept { return m_alloc; }
         [[nodiscard]] bool is_inline() const noexcept { return m_cap <= kInlineCap; }
         [[nodiscard]] bool empty() const noexcept { return m_size == 0; }
         [[nodiscard]] usize size() const noexcept { return m_size; }
@@ -292,12 +318,13 @@ private:
             KEEL_ASSERT(new_cap <= Limits<u32>::kMax);
             const usize doubled = as<usize>(m_cap) * 2;
             const usize chosen = new_cap > doubled ? new_cap : doubled;
-            const u32 target = as<u32>(chosen > Limits<u32>::kMax ? as<usize>(Limits<u32>::kMax) : chosen);
-            u64* fresh = default_allocator()->alloc_array<u64>(as<usize>(target));
+            const u32 target =
+                as<u32>(chosen > Limits<u32>::kMax ? as<usize>(Limits<u32>::kMax) : chosen);
+            u64* fresh = alloc_ptr()->alloc_array<u64>(as<usize>(target));
             const u64* src = data();
             for (u32 i = 0; i < m_size; ++i) fresh[i] = src[i];
             if (!is_inline()) {
-                default_allocator()->free_array(m_heap, as<usize>(m_cap));
+                alloc_ptr()->free_array(m_heap, as<usize>(m_cap));
             }
             m_heap = fresh;
             m_cap = target;
@@ -333,18 +360,25 @@ private:
         }
 
     private:
+        [[nodiscard]] Allocator* alloc_ptr() const noexcept {
+            return m_alloc ? m_alloc : default_allocator();
+        }
+
         u64 m_inline[kInlineCap] = {0, 0};
         u64* m_heap = nullptr;
+        Allocator* m_alloc = nullptr;
         u32 m_size = 0;
         u32 m_cap = as<u32>(kInlineCap);
     };
 
     void normalize() noexcept;
     [[nodiscard]] i32 compare_magnitude(const BigInt& o) const noexcept;
-    [[nodiscard]] static BigInt add_magnitude(const BigInt& a, const BigInt& b);
-    [[nodiscard]] static BigInt sub_magnitude(const BigInt& a, const BigInt& b); // |a| >= |b|
-    [[nodiscard]] static BigInt mul_magnitude(const BigInt& a, const BigInt& b);
-    [[nodiscard]] static BigInt slice_limbs(const BigInt& a, usize start, usize count);
+    [[nodiscard]] static BigInt add_magnitude(const BigInt& a, const BigInt& b, Allocator* alloc);
+    [[nodiscard]] static BigInt sub_magnitude(const BigInt& a, const BigInt& b,
+                                              Allocator* alloc); // |a| >= |b|
+    [[nodiscard]] static BigInt mul_magnitude(const BigInt& a, const BigInt& b, Allocator* alloc);
+    [[nodiscard]] static BigInt slice_limbs(const BigInt& a, usize start, usize count,
+                                            Allocator* alloc);
     [[nodiscard]] static u32 div_mod_u32_mag(const BigInt& a, u32 d, BigInt& q);
     [[nodiscard]] static u32 mod_u32_mag(const BigInt& a, u32 d) noexcept;
     [[nodiscard]] static BigInt bitwise_op(const BigInt& a, const BigInt& b, i32 kind);
