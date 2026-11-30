@@ -67,12 +67,10 @@ f64 Rational::to_f64() const {
     const BigInt ns = (lsb_exp < 0) ? (n_abs << as<usize>(-lsb_exp)) : n_abs;
     const BigInt ds = (lsb_exp > 0) ? (d_val.clone(salloc) << as<usize>(lsb_exp)) : d_val;
 
-    BigInt q(salloc);
-    BigInt r(salloc);
-    BigInt::div_mod(ns, ds, q, r);
-    u64 mant = q.low_limb();
+    DivModResult dm = BigInt::div_mod(ns, ds, salloc).value();
+    u64 mant = dm.q.low_limb();
 
-    const BigInt two_r = r << 1;
+    const BigInt two_r = dm.r << 1;
     if (two_r > ds || (two_r == ds && (mant & 1ULL) != 0ULL)) {
         ++mant;
     }
@@ -92,6 +90,14 @@ Rational::Rational(BigInt p, BigInt q) : m_num(keel::move(p)), m_den(keel::move(
 Result<Rational> Rational::make(BigInt p, BigInt q) {
     if (q.is_zero()) return ErrorCode::Singular;
     return Rational(keel::move(p), keel::move(q));
+}
+
+Rational Rational::clone(Allocator* alloc) const {
+    Allocator* out_alloc = alloc ? alloc : allocator();
+    Rational out(out_alloc);
+    out.m_num = m_num.clone(out_alloc);
+    out.m_den = m_den.clone(out_alloc);
+    return out;
 }
 
 void Rational::canonicalize() {
@@ -119,24 +125,20 @@ BigInt Rational::trunc() const {
 
 BigInt Rational::floor() const {
     if (is_integer()) return m_num;
-    BigInt q(allocator());
-    BigInt r(allocator());
-    BigInt::div_mod(m_num, m_den, q, r);
-    if (r.is_negative()) {
-        q -= BigInt(i64{1}, allocator());
+    DivModResult dm = BigInt::div_mod(m_num, m_den, allocator()).value();
+    if (dm.r.is_negative()) {
+        dm.q -= BigInt(i64{1}, allocator());
     }
-    return q;
+    return dm.q;
 }
 
 BigInt Rational::ceil() const {
     if (is_integer()) return m_num;
-    BigInt q(allocator());
-    BigInt r(allocator());
-    BigInt::div_mod(m_num, m_den, q, r);
-    if (!r.is_zero() && !r.is_negative()) {
-        q += BigInt(i64{1}, allocator());
+    DivModResult dm = BigInt::div_mod(m_num, m_den, allocator()).value();
+    if (!dm.r.is_zero() && !dm.r.is_negative()) {
+        dm.q += BigInt(i64{1}, allocator());
     }
-    return q;
+    return dm.q;
 }
 
 Result<Rational> Rational::inv() const {
@@ -198,21 +200,23 @@ bool operator>(const Rational& a, const Rational& b) { return b < a; }
 
 bool operator>=(const Rational& a, const Rational& b) { return !(a < b); }
 
-Rational Rational::pow_u64(const Rational& base, u64 exp) {
-    if (exp == 0ULL) return Rational(i64{1}, base.allocator());
-    if (base.is_zero()) return Rational(base.allocator());
-    Rational out(base.allocator());
-    out.m_num = BigInt::pow_u64(base.m_num, exp, base.allocator());
-    out.m_den = BigInt::pow_u64(base.m_den, exp, base.allocator());
+Rational Rational::pow_u64(const Rational& base, u64 exp, Allocator* alloc) {
+    Allocator* out_alloc = alloc ? alloc : base.allocator();
+    if (exp == 0ULL) return Rational(i64{1}, out_alloc);
+    if (base.is_zero()) return Rational(out_alloc);
+    Rational out(out_alloc);
+    out.m_num = BigInt::pow_u64(base.m_num, exp, out_alloc);
+    out.m_den = BigInt::pow_u64(base.m_den, exp, out_alloc);
     return out;
 }
 
-Result<Rational> Rational::pow_i64(const Rational& base, i64 exp) {
-    if (exp == 0) return Rational(i64{1}, base.allocator());
-    if (exp > 0) return pow_u64(base, as<u64>(exp));
+Result<Rational> Rational::pow_i64(const Rational& base, i64 exp, Allocator* alloc) {
+    Allocator* out_alloc = alloc ? alloc : base.allocator();
+    if (exp == 0) return Rational(i64{1}, out_alloc);
+    if (exp > 0) return pow_u64(base, as<u64>(exp), out_alloc);
     KEEL_TRY_ASSIGN(Rational recip, base.inv());
     const u64 uexp = ~as<u64>(exp) + 1ULL;
-    return pow_u64(recip, uexp);
+    return pow_u64(recip, uexp, out_alloc);
 }
 
 u64 Rational::hash_bits() const noexcept {
@@ -228,10 +232,12 @@ Result<i64> Rational::to_i64() const noexcept {
 }
 
 String Rational::to_string(Allocator* alloc) const {
-    if (is_integer()) return num().to_string(alloc);
-    String out = num().to_string(alloc);
+    Allocator* out_alloc = alloc ? alloc : allocator();
+    if (is_integer()) return num().to_string(out_alloc);
+    ArenaTemp scratch = get_scratch(out_alloc);
+    String out = num().to_string(out_alloc);
     out.push_back('/');
-    out.append(den().to_string(alloc));
+    out.append(den().to_string(scratch.allocator()));
     return out;
 }
 

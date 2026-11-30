@@ -158,23 +158,17 @@ void test_bigint_arith_div_shift_karatsuba() {
     CHECK(a.to_string() == "1234567890123456789012345678901234567890");
     CHECK(b.to_string() == "-987654321098765432109876543210");
 
-    BigInt q;
-    BigInt r;
-    CHECK(!BigInt::checked_div_mod(a, BigInt(0), q, r).is_ok());
-    CHECK(BigInt::checked_div_mod(a, b, q, r).is_ok());
-    CHECK(q * b + r == a);
-    CHECK(r.abs() < b.abs());
-    CHECK(!r.is_negative());
+    CHECK(!BigInt::div_mod(a, BigInt(0)).is_ok());
+    auto dm = BigInt::div_mod(a, b);
+    CHECK(dm.is_ok());
+    CHECK(dm->q * b + dm->r == a);
+    CHECK(dm->r.abs() < b.abs());
+    CHECK(!dm->r.is_negative());
 
-    // Alias-safety of div_mod when output aliases input.
-    BigInt aliased_a = a;
-    BigInt aliased_b = b;
-    BigInt::div_mod(aliased_a, aliased_b, aliased_a, aliased_b);
-    CHECK(aliased_a == q && aliased_b == r);
-
-    BigInt::div_mod(-a, b, q, r);
-    CHECK(q * b + r == -a);
-    CHECK(r.is_negative() || r.is_zero());
+    auto dm_neg = BigInt::div_mod(-a, b);
+    CHECK(dm_neg.is_ok());
+    CHECK(dm_neg->q * b + dm_neg->r == -a);
+    CHECK(dm_neg->r.is_negative() || dm_neg->r.is_zero());
 
     // Euclidean modulo.
     CHECK(BigInt::mod_euclid(BigInt(-1), BigInt(5)) == BigInt(4));
@@ -185,25 +179,26 @@ void test_bigint_arith_div_shift_karatsuba() {
     // Knuth D borrow edge case: high-bit limbs.
     BigInt u = (BigInt(1) << 192) - BigInt(1);
     BigInt v = (BigInt(1) << 96) + BigInt(1);
-    BigInt::div_mod(u, v, q, r);
-    CHECK(q * v + r == u);
-    CHECK(q == (BigInt(1) << 96) - BigInt(1));
-    CHECK(r.is_zero());
+    auto dmu = BigInt::div_mod(u, v);
+    CHECK(dmu.is_ok());
+    CHECK(dmu->q * v + dmu->r == u);
+    CHECK(dmu->q == (BigInt(1) << 96) - BigInt(1));
+    CHECK(dmu->r.is_zero());
 
     // Karatsuba path (>= 32 limbs = 2048 bits): verify (2^2500 - 1) * (2^2500 + 1) == 2^5000 - 1.
     BigInt km = (BigInt(1) << 2500) - BigInt(1);
     BigInt kp = (BigInt(1) << 2500) + BigInt(1);
     BigInt kprod = km * kp;
     CHECK(kprod == (BigInt(1) << 5000) - BigInt(1));
-    BigInt::div_mod(kprod, kp, q, r);
-    CHECK(q == km && r.is_zero());
+    auto dmk = BigInt::div_mod(kprod, kp);
+    CHECK(dmk.is_ok() && dmk->q == km && dmk->r.is_zero());
 
     // Unbalanced Karatsuba (4000-bit * 2100-bit): verify via division identity.
     BigInt u_big = ((BigInt(1) << 4000) - BigInt(12345)) * BigInt(-1);
     BigInt v_big = (BigInt(1) << 2100) + BigInt(67891);
     BigInt uv = u_big * v_big;
-    BigInt::div_mod(uv, v_big, q, r);
-    CHECK(q == u_big && r.is_zero());
+    auto dmuv = BigInt::div_mod(uv, v_big);
+    CHECK(dmuv.is_ok() && dmuv->q == u_big && dmuv->r.is_zero());
 
     // Negative right shift uses floor semantics.
     CHECK((BigInt(-1) >> 1) == BigInt(-1));
@@ -356,15 +351,13 @@ void test_bigint_radix_hex_and_bytes() {
 void test_bigint_modular_and_number_theory() {
     using keel::bignum::BigInt;
 
-    BigInt x;
-    BigInt y;
-    BigInt g = BigInt::gcd_ext(BigInt(240), BigInt(46), x, y);
-    CHECK(g == BigInt(2));
-    CHECK(BigInt(240) * x + BigInt(46) * y == g);
+    auto ext1 = BigInt::gcd_ext(BigInt(240), BigInt(46));
+    CHECK(ext1.g == BigInt(2));
+    CHECK(BigInt(240) * ext1.x + BigInt(46) * ext1.y == ext1.g);
 
-    g = BigInt::gcd_ext(BigInt(-240), BigInt(46), x, y);
-    CHECK(g == BigInt(2));
-    CHECK(BigInt(-240) * x + BigInt(46) * y == g);
+    auto ext2 = BigInt::gcd_ext(BigInt(-240), BigInt(46));
+    CHECK(ext2.g == BigInt(2));
+    CHECK(BigInt(-240) * ext2.x + BigInt(46) * ext2.y == ext2.g);
 
     auto inv1 = BigInt::inv_mod(BigInt(3), BigInt(11));
     CHECK(inv1.is_ok() && inv1.value() == BigInt(4));
@@ -642,10 +635,8 @@ keel::i32 run_batch_file(keel::StringRef path) {
         } else if (cmd == "MUL") {
             keel::println("{}", (parse_bi(toks[1]) * parse_bi(toks[2])).to_string());
         } else if (cmd == "DIVMOD") {
-            BigInt q;
-            BigInt r;
-            BigInt::div_mod(parse_bi(toks[1]), parse_bi(toks[2]), q, r);
-            keel::println("{} {}", q.to_string(), r.to_string());
+            auto dm = BigInt::div_mod(parse_bi(toks[1]), parse_bi(toks[2])).value();
+            keel::println("{} {}", dm.q.to_string(), dm.r.to_string());
         } else if (cmd == "MODEUC") {
             keel::println("{}",
                           BigInt::mod_euclid(parse_bi(toks[1]), parse_bi(toks[2])).to_string());
@@ -673,10 +664,8 @@ keel::i32 run_batch_file(keel::StringRef path) {
         } else if (cmd == "LCM") {
             keel::println("{}", BigInt::lcm(parse_bi(toks[1]), parse_bi(toks[2])).to_string());
         } else if (cmd == "GCDEXT") {
-            BigInt x;
-            BigInt y;
-            BigInt g = BigInt::gcd_ext(parse_bi(toks[1]), parse_bi(toks[2]), x, y);
-            keel::println("{} {} {}", g.to_string(), x.to_string(), y.to_string());
+            auto ext = BigInt::gcd_ext(parse_bi(toks[1]), parse_bi(toks[2]));
+            keel::println("{} {} {}", ext.g.to_string(), ext.x.to_string(), ext.y.to_string());
         } else if (cmd == "INVMOD") {
             auto r = BigInt::inv_mod(parse_bi(toks[1]), parse_bi(toks[2]));
             if (r.is_ok()) {

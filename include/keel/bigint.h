@@ -6,11 +6,14 @@
 #include "keel/memory.h"
 #include "keel/ref.h"
 #include "keel/result.h"
+#include "keel/static_array.h"
 #include "keel/string.h"
 
 namespace keel::bignum {
 
 struct PrimeFactor;
+struct DivModResult;
+struct GcdExtResult;
 
 // ============================================================================
 // BigInt — signed arbitrary-precision integer.
@@ -51,16 +54,17 @@ public:
 
     [[nodiscard]] Allocator* allocator() const noexcept { return m_limbs.allocator(); }
     [[nodiscard]] BigInt clone(Allocator* alloc = nullptr) const;
+    [[nodiscard]] BigInt clone_to(Allocator* exact_alloc) const;
 
     // Strict decimal parse: optional sign, one or more digits, no whitespace.
-    static Result<BigInt> parse(StringRef s, Allocator* alloc = nullptr);
+    [[nodiscard]] static Result<BigInt> parse(StringRef s, Allocator* alloc = nullptr);
 
     // Strict base-N parse for base in [2, 36]: optional sign, one or more digits
     // (0-9, a-z/A-Z), no prefix, no whitespace.
-    static Result<BigInt> parse_radix(StringRef s, i32 base, Allocator* alloc = nullptr);
+    [[nodiscard]] static Result<BigInt> parse_radix(StringRef s, i32 base, Allocator* alloc = nullptr);
 
     // Strict hexadecimal parse: optional sign, optional "0x"/"0X" prefix, one or more hex digits.
-    static Result<BigInt> parse_hex(StringRef s, Allocator* alloc = nullptr);
+    [[nodiscard]] static Result<BigInt> parse_hex(StringRef s, Allocator* alloc = nullptr);
 
     // Unsigned binary byte deserialization (returns non-negative BigInt).
     [[nodiscard]] static BigInt from_bytes_be(ByteRef bytes, Allocator* alloc = nullptr);
@@ -90,15 +94,15 @@ public:
 
     [[nodiscard]] bool fits_i64() const noexcept;
     [[nodiscard]] bool fits_u64() const noexcept;
-    Result<i64> to_i64() const noexcept;
-    Result<u64> to_u64() const noexcept;
+    [[nodiscard]] Result<i64> to_i64() const noexcept;
+    [[nodiscard]] Result<u64> to_u64() const noexcept;
 
     // Nearest IEEE-754 double (+/-INFINITY on overflow past 2^1024).
     [[nodiscard]] f64 to_f64() const noexcept;
 
     [[nodiscard]] String to_string(Allocator* alloc = nullptr) const;
-    Result<String> to_string_radix(i32 base, bool uppercase = false,
-                                   Allocator* alloc = nullptr) const;
+    [[nodiscard]] Result<String> to_string_radix(i32 base, bool uppercase = false,
+                                                 Allocator* alloc = nullptr) const;
     [[nodiscard]] String to_hex(bool uppercase = false, bool prefix = false,
                                 Allocator* alloc = nullptr) const;
 
@@ -111,15 +115,15 @@ public:
     [[nodiscard]] BigInt operator-() const;
     [[nodiscard]] BigInt operator~() const; // two's-complement NOT: -(x + 1)
 
-    friend BigInt operator+(const BigInt& a, const BigInt& b);
-    friend BigInt operator-(const BigInt& a, const BigInt& b);
-    friend BigInt operator*(const BigInt& a, const BigInt& b);
-    friend BigInt operator/(const BigInt& a, const BigInt& b);
-    friend BigInt operator%(const BigInt& a, const BigInt& b);
+    [[nodiscard]] friend BigInt operator+(const BigInt& a, const BigInt& b);
+    [[nodiscard]] friend BigInt operator-(const BigInt& a, const BigInt& b);
+    [[nodiscard]] friend BigInt operator*(const BigInt& a, const BigInt& b);
+    [[nodiscard]] friend BigInt operator/(const BigInt& a, const BigInt& b);
+    [[nodiscard]] friend BigInt operator%(const BigInt& a, const BigInt& b);
 
-    friend BigInt operator&(const BigInt& a, const BigInt& b);
-    friend BigInt operator|(const BigInt& a, const BigInt& b);
-    friend BigInt operator^(const BigInt& a, const BigInt& b);
+    [[nodiscard]] friend BigInt operator&(const BigInt& a, const BigInt& b);
+    [[nodiscard]] friend BigInt operator|(const BigInt& a, const BigInt& b);
+    [[nodiscard]] friend BigInt operator^(const BigInt& a, const BigInt& b);
 
     BigInt& operator+=(const BigInt& o) { return *this = *this + o; }
     BigInt& operator-=(const BigInt& o) { return *this = *this - o; }
@@ -133,41 +137,45 @@ public:
     BigInt& operator<<=(usize bits) { return *this = *this << bits; }
     BigInt& operator>>=(usize bits) { return *this = *this >> bits; }
 
-    friend bool operator==(const BigInt& a, const BigInt& b) noexcept;
-    friend bool operator!=(const BigInt& a, const BigInt& b) noexcept;
-    friend bool operator<(const BigInt& a, const BigInt& b) noexcept;
-    friend bool operator<=(const BigInt& a, const BigInt& b) noexcept;
-    friend bool operator>(const BigInt& a, const BigInt& b) noexcept;
-    friend bool operator>=(const BigInt& a, const BigInt& b) noexcept;
+    [[nodiscard]] friend bool operator==(const BigInt& a, const BigInt& b) noexcept;
+    [[nodiscard]] friend bool operator!=(const BigInt& a, const BigInt& b) noexcept;
+    [[nodiscard]] friend bool operator<(const BigInt& a, const BigInt& b) noexcept;
+    [[nodiscard]] friend bool operator<=(const BigInt& a, const BigInt& b) noexcept;
+    [[nodiscard]] friend bool operator>(const BigInt& a, const BigInt& b) noexcept;
+    [[nodiscard]] friend bool operator>=(const BigInt& a, const BigInt& b) noexcept;
 
     [[nodiscard]] BigInt operator<<(usize bits) const;
     [[nodiscard]] BigInt operator>>(usize bits) const; // floor semantics for negatives
 
-    // Alias-safe truncated division with remainder (`b` must be non-zero).
-    static void div_mod(const BigInt& a, const BigInt& b, BigInt& q, BigInt& r);
-
     // Fallible truncated division with remainder (returns ErrorCode::Singular if `b == 0`).
-    static Error checked_div_mod(const BigInt& a, const BigInt& b, BigInt& q, BigInt& r);
+    [[nodiscard]] static Result<DivModResult> div_mod(const BigInt& a, const BigInt& b,
+                                                      Allocator* alloc = nullptr);
 
     // Canonical Euclidean modulo in [0, |m| - 1] (m != 0).
-    [[nodiscard]] static BigInt mod_euclid(const BigInt& a, const BigInt& m);
+    [[nodiscard]] static BigInt mod_euclid(const BigInt& a, const BigInt& m,
+                                           Allocator* alloc = nullptr);
 
-    [[nodiscard]] static BigInt gcd(const BigInt& a, const BigInt& b); // non-negative result
-    [[nodiscard]] static BigInt lcm(const BigInt& a, const BigInt& b); // non-negative result
+    [[nodiscard]] static BigInt gcd(const BigInt& a, const BigInt& b,
+                                    Allocator* alloc = nullptr); // non-negative result
+    [[nodiscard]] static BigInt lcm(const BigInt& a, const BigInt& b,
+                                    Allocator* alloc = nullptr); // non-negative result
 
     // Extended Euclidean algorithm: returns g = gcd(|a|, |b|) >= 0 with a*x + b*y == g.
-    [[nodiscard]] static BigInt gcd_ext(const BigInt& a, const BigInt& b, BigInt& x, BigInt& y);
+    [[nodiscard]] static GcdExtResult gcd_ext(const BigInt& a, const BigInt& b,
+                                              Allocator* alloc = nullptr);
 
     // Modular multiplicative inverse in [0, m - 1].
     // Returns InvalidArgument if m <= 0, or Singular if gcd(a, m) != 1.
-    static Result<BigInt> inv_mod(const BigInt& a, const BigInt& m);
+    [[nodiscard]] static Result<BigInt> inv_mod(const BigInt& a, const BigInt& m,
+                                                Allocator* alloc = nullptr);
 
     // Modular exponentiation (base^exp mod mod) in [0, mod - 1].
     // Supports negative exp when base is invertible modulo mod.
-    static Result<BigInt> pow_mod(const BigInt& base, const BigInt& exp, const BigInt& mod);
+    [[nodiscard]] static Result<BigInt> pow_mod(const BigInt& base, const BigInt& exp,
+                                                const BigInt& mod, Allocator* alloc = nullptr);
 
     // Jacobi symbol (a / n) in {-1, 0, +1} for odd n > 0 (InvalidArgument otherwise).
-    static Result<i32> jacobi(const BigInt& a, const BigInt& n);
+    [[nodiscard]] static Result<i32> jacobi(const BigInt& a, const BigInt& n);
 
     [[nodiscard]] static BigInt pow_u64(const BigInt& base, u64 exp,
                                         Allocator* alloc = nullptr); // 0^0 == 1
@@ -178,21 +186,23 @@ public:
 
     // Canonical factorization of n >= 1 into ascending (prime, exponent) pairs.
     // Returns InvalidArgument if n < 1.
-    static Result<Array<PrimeFactor>> factorize(const BigInt& n, Allocator* alloc = nullptr);
+    [[nodiscard]] static Result<Array<PrimeFactor>> factorize(const BigInt& n,
+                                                              Allocator* alloc = nullptr);
 
     // CSPRNG generators backed by keel::os_random_bytes.
     // random_bits(bits): uniform integer in [0, 2^bits - 1].
     // random_below(upper): unbiased uniform integer in [0, upper - 1] (InvalidArgument if upper <= 0).
     // random_prime(bits): random probable prime with exact bit_length() == bits (InvalidArgument if bits < 2).
-    static Result<BigInt> random_bits(usize bits, Allocator* alloc = nullptr);
-    static Result<BigInt> random_below(const BigInt& upper, Allocator* alloc = nullptr);
-    static Result<BigInt> random_prime(usize bits, Allocator* alloc = nullptr);
+    [[nodiscard]] static Result<BigInt> random_bits(usize bits, Allocator* alloc = nullptr);
+    [[nodiscard]] static Result<BigInt> random_below(const BigInt& upper,
+                                                     Allocator* alloc = nullptr);
+    [[nodiscard]] static Result<BigInt> random_prime(usize bits, Allocator* alloc = nullptr);
 
     // Floor integer square root floor(sqrt(*this)). Returns InvalidArgument for negatives.
-    Result<BigInt> isqrt(Allocator* alloc = nullptr) const;
+    [[nodiscard]] Result<BigInt> isqrt(Allocator* alloc = nullptr) const;
 
     // Exact integer square root (returns InvalidArgument for negatives and non-squares).
-    Result<BigInt> sqrt_exact(Allocator* alloc = nullptr) const;
+    [[nodiscard]] Result<BigInt> sqrt_exact(Allocator* alloc = nullptr) const;
 
     // Content hash for hash tables / hash-consing.
     [[nodiscard]] u64 hash_bits() const noexcept;
@@ -212,8 +222,10 @@ private:
             }
         }
 
-        LimbVec(const LimbVec& o, Allocator* alloc = nullptr)
-            : m_alloc(alloc ? alloc : o.m_alloc), m_size(o.m_size) {
+        struct ExactAllocTag {};
+
+        LimbVec(const LimbVec& o, Allocator* exact_alloc, ExactAllocTag)
+            : m_alloc(exact_alloc), m_size(o.m_size) {
             if (o.m_size <= kInlineCap) {
                 m_cap = as<u32>(kInlineCap);
                 for (u32 i = 0; i < o.m_size; ++i) m_inline[i] = o.data()[i];
@@ -223,6 +235,9 @@ private:
                 for (u32 i = 0; i < o.m_size; ++i) m_heap[i] = o.m_heap[i];
             }
         }
+
+        LimbVec(const LimbVec& o, Allocator* alloc = nullptr)
+            : LimbVec(o, alloc ? alloc : o.m_alloc, ExactAllocTag{}) {}
 
         LimbVec(LimbVec&& o) noexcept
             : m_alloc(o.m_alloc), m_size(o.m_size), m_cap(o.m_cap) {
@@ -282,8 +297,10 @@ private:
         [[nodiscard]] bool empty() const noexcept { return m_size == 0; }
         [[nodiscard]] usize size() const noexcept { return m_size; }
 
-        [[nodiscard]] u64* data() noexcept { return is_inline() ? m_inline : m_heap; }
-        [[nodiscard]] const u64* data() const noexcept { return is_inline() ? m_inline : m_heap; }
+        [[nodiscard]] u64* data() noexcept { return is_inline() ? m_inline.data() : m_heap; }
+        [[nodiscard]] const u64* data() const noexcept {
+            return is_inline() ? m_inline.data() : m_heap;
+        }
 
         [[nodiscard]] u64& operator[](usize i) noexcept {
             KEEL_BOUNDS_ASSERT(i < m_size);
@@ -364,7 +381,7 @@ private:
             return m_alloc ? m_alloc : default_allocator();
         }
 
-        u64 m_inline[kInlineCap] = {0, 0};
+        StaticArray<u64, kInlineCap> m_inline{};
         u64* m_heap = nullptr;
         Allocator* m_alloc = nullptr;
         u32 m_size = 0;
@@ -379,12 +396,24 @@ private:
     [[nodiscard]] static BigInt mul_magnitude(const BigInt& a, const BigInt& b, Allocator* alloc);
     [[nodiscard]] static BigInt slice_limbs(const BigInt& a, usize start, usize count,
                                             Allocator* alloc);
+    static void div_mod_unchecked(const BigInt& a, const BigInt& b, BigInt& q, BigInt& r);
     [[nodiscard]] static u32 div_mod_u32_mag(const BigInt& a, u32 d, BigInt& q);
     [[nodiscard]] static u32 mod_u32_mag(const BigInt& a, u32 d) noexcept;
     [[nodiscard]] static BigInt bitwise_op(const BigInt& a, const BigInt& b, i32 kind);
 
     LimbVec m_limbs;
     bool m_negative = false;
+};
+
+struct DivModResult {
+    BigInt q;
+    BigInt r;
+};
+
+struct GcdExtResult {
+    BigInt g;
+    BigInt x;
+    BigInt y;
 };
 
 struct PrimeFactor {

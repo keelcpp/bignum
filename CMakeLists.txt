@@ -1,8 +1,12 @@
-cmake_minimum_required(VERSION 3.20)
+cmake_minimum_required(VERSION 3.21)
 project(keel_bignum VERSION 0.1.0 LANGUAGES CXX)
 
 option(KEEL_BIGNUM_NO_EXCEPTIONS_RTTI "Compile keel_bignum without C++ exceptions and RTTI" OFF)
 option(KEEL_BIGNUM_BUILD_TESTS "Build keel_bignum unit tests and header purity checks" ${PROJECT_IS_TOP_LEVEL})
+
+if(KEEL_BIGNUM_BUILD_TESTS)
+    enable_testing()
+endif()
 
 if(NOT TARGET keel::keel)
     find_package(keel QUIET CONFIG)
@@ -18,7 +22,7 @@ if(NOT TARGET keel::keel)
     FetchContent_Declare(
         keel
         GIT_REPOSITORY https://github.com/keelcpp/keel.git
-        GIT_TAG        cb3ae76d5e77343d164c51ddd2240ed1b891df9c
+        GIT_TAG        [main 09b2db0] Standardize keel core API 1.0  16 files changed, 202 insertions(+), 229 deletions(-) PUSHED keel -> 09b2db03456bb1ca0f59d2fdd08c4ba3b3ed7623 09b2db03456bb1ca0f59d2fdd08c4ba3b3ed7623
     )
     FetchContent_MakeAvailable(keel)
 endif()

@@ -201,33 +201,36 @@ u64 factor_rng_next(u64& state) noexcept {
 }
 
 // Fast modular exponentiation for non-negative exponent e and modulus m > 1.
-BigInt pow_mod_pos(const BigInt& base, const BigInt& e, const BigInt& m) {
-    Allocator* alloc = base.allocator() ? base.allocator() : m.allocator();
-    BigInt b = BigInt::mod_euclid(base, m);
-    if (e.is_zero()) return BigInt(i64{1}, alloc);
-    if (b.is_zero()) return BigInt(i64{0}, alloc);
+BigInt pow_mod_pos(const BigInt& base, const BigInt& e, const BigInt& m, Allocator* alloc) {
+    Allocator* out_alloc = alloc ? alloc : (base.allocator() ? base.allocator() : m.allocator());
+    ArenaTemp scratch = get_scratch(out_alloc);
+    Allocator* salloc = scratch.allocator();
+
+    BigInt b = BigInt::mod_euclid(base, m, salloc);
+    if (e.is_zero()) return BigInt(i64{1}, out_alloc);
+    if (b.is_zero()) return BigInt(i64{0}, out_alloc);
 
     const usize bits = e.bit_length();
     if (bits < 32) {
-        BigInt r(i64{1}, alloc);
+        BigInt r(i64{1}, salloc);
         for (usize i = bits; i-- > 0;) {
             r = (r * r) % m;
             if (e.test_bit(i)) {
                 r = (r * b) % m;
             }
         }
-        return r;
+        return r.clone_to(out_alloc);
     }
 
     // 4-bit fixed window exponentiation.
     BigInt table[16];
-    table[0] = BigInt(i64{1}, alloc);
-    table[1] = b;
+    table[0] = BigInt(i64{1}, salloc);
+    table[1] = b.clone_to(salloc);
     for (usize k = 2; k < 16; ++k) {
-        table[k] = (table[k - 1] * b) % m;
+        table[k] = ((table[k - 1] * b) % m).clone_to(salloc);
     }
 
-    BigInt r(i64{1}, alloc);
+    BigInt r(i64{1}, salloc);
     const usize top_nib = (bits - 1) / 4;
     for (usize nib = top_nib + 1; nib-- > 0;) {
         if (nib != top_nib) {
@@ -246,7 +249,7 @@ BigInt pow_mod_pos(const BigInt& base, const BigInt& e, const BigInt& m) {
             r = (r * table[w]) % m;
         }
     }
-    return r;
+    return r.clone_to(out_alloc);
 }
 
 // Strong probable prime test of n (odd, > 2, a < n) to base a.
@@ -255,7 +258,7 @@ bool strong_probably_prime(const BigInt& n, const BigInt& a) {
     const BigInt n_minus_1 = n - one;
     const usize s = n_minus_1.trailing_zeros();
     const BigInt d = n_minus_1 >> s;
-    BigInt x = pow_mod_pos(a, d, n);
+    BigInt x = pow_mod_pos(a, d, n, nullptr);
     if (x == one || x == n_minus_1) return true;
     for (usize r = 1; r < s; ++r) {
         x = (x * x) % n;
@@ -318,8 +321,12 @@ BigInt::BigInt(u64 v, Allocator* alloc) noexcept : m_limbs(alloc) {
 }
 
 BigInt BigInt::clone(Allocator* alloc) const {
-    BigInt out(alloc ? alloc : allocator());
-    out.m_limbs = LimbVec(m_limbs, alloc ? alloc : allocator());
+    return clone_to(alloc ? alloc : allocator());
+}
+
+BigInt BigInt::clone_to(Allocator* exact_alloc) const {
+    BigInt out(exact_alloc);
+    out.m_limbs = LimbVec(m_limbs, exact_alloc, LimbVec::ExactAllocTag{});
     out.m_negative = m_negative;
     return out;
 }
@@ -642,7 +649,7 @@ BigInt operator*(const BigInt& a, const BigInt& b) {
     return out;
 }
 
-void BigInt::div_mod(const BigInt& a, const BigInt& b, BigInt& q, BigInt& r) {
+void BigInt::div_mod_unchecked(const BigInt& a, const BigInt& b, BigInt& q, BigInt& r) {
     KEEL_ASSERT(!b.is_zero());
     Allocator* q_alloc = q.allocator() ? q.allocator() : pick_alloc(a, b);
     Allocator* r_alloc = r.allocator() ? r.allocator() : pick_alloc(a, b);
@@ -675,11 +682,7 @@ void BigInt::div_mod(const BigInt& a, const BigInt& b, BigInt& q, BigInt& r) {
         return;
     }
 
-    Arena* conflicts[2] = {};
-    usize n_conf = 0;
-    if (q_alloc && q_alloc->ctx) conflicts[n_conf++] = static_cast<Arena*>(q_alloc->ctx);
-    if (r_alloc && r_alloc->ctx) conflicts[n_conf++] = static_cast<Arena*>(r_alloc->ctx);
-    ArenaTemp scratch = get_scratch(conflicts, n_conf);
+    ArenaTemp scratch = get_scratch(q_alloc ? q_alloc : r_alloc);
     Allocator* salloc = scratch.allocator();
 
     Array<u32> ud(salloc);
@@ -698,17 +701,19 @@ void BigInt::div_mod(const BigInt& a, const BigInt& b, BigInt& q, BigInt& r) {
     r = keel::move(r_out);
 }
 
-Error BigInt::checked_div_mod(const BigInt& a, const BigInt& b, BigInt& q, BigInt& r) {
+Result<DivModResult> BigInt::div_mod(const BigInt& a, const BigInt& b, Allocator* alloc) {
     if (b.is_zero()) return ErrorCode::Singular;
-    div_mod(a, b, q, r);
-    return Error::ok();
+    Allocator* out_alloc = alloc ? alloc : pick_alloc(a, b);
+    DivModResult res{BigInt(out_alloc), BigInt(out_alloc)};
+    div_mod_unchecked(a, b, res.q, res.r);
+    return res;
 }
 
 BigInt operator/(const BigInt& a, const BigInt& b) {
     Allocator* alloc = pick_alloc(a, b);
     BigInt q(alloc);
     BigInt r(alloc);
-    BigInt::div_mod(a, b, q, r);
+    BigInt::div_mod_unchecked(a, b, q, r);
     return q;
 }
 
@@ -716,18 +721,23 @@ BigInt operator%(const BigInt& a, const BigInt& b) {
     Allocator* alloc = pick_alloc(a, b);
     BigInt q(alloc);
     BigInt r(alloc);
-    BigInt::div_mod(a, b, q, r);
+    BigInt::div_mod_unchecked(a, b, q, r);
     return r;
 }
 
-BigInt BigInt::mod_euclid(const BigInt& a, const BigInt& m) {
+BigInt BigInt::mod_euclid(const BigInt& a, const BigInt& m, Allocator* alloc) {
     KEEL_ASSERT(!m.is_zero());
-    const BigInt abs_m = m.abs();
-    BigInt r = a % abs_m;
+    Allocator* out_alloc = alloc ? alloc : pick_alloc(a, m);
+    ArenaTemp scratch = get_scratch(out_alloc);
+    Allocator* salloc = scratch.allocator();
+    const BigInt abs_m = m.abs().clone_to(salloc);
+    BigInt q(salloc);
+    BigInt r(salloc);
+    div_mod_unchecked(a, abs_m, q, r);
     if (r.is_negative()) {
         r += abs_m;
     }
-    return r;
+    return r.clone_to(out_alloc);
 }
 
 BigInt BigInt::operator~() const {
@@ -919,8 +929,8 @@ BigInt BigInt::operator>>(usize bits) const {
     return out;
 }
 
-BigInt BigInt::gcd(const BigInt& a, const BigInt& b) {
-    Allocator* alloc = pick_alloc(a, b);
+BigInt BigInt::gcd(const BigInt& a, const BigInt& b, Allocator* alloc) {
+    Allocator* out_alloc = alloc ? alloc : pick_alloc(a, b);
     if (a.m_limbs.size() <= 1 && b.m_limbs.size() <= 1) {
         u64 u = a.low_limb();
         u64 v = b.low_limb();
@@ -929,10 +939,12 @@ BigInt BigInt::gcd(const BigInt& a, const BigInt& b) {
             u = v;
             v = t;
         }
-        return BigInt(u, alloc);
+        return BigInt(u, out_alloc);
     }
-    BigInt x = a.abs().clone(alloc);
-    BigInt y = b.abs().clone(alloc);
+    ArenaTemp scratch = get_scratch(out_alloc);
+    Allocator* salloc = scratch.allocator();
+    BigInt x = a.abs().clone(salloc);
+    BigInt y = b.abs().clone(salloc);
     while (!y.is_zero()) {
         if (x.m_limbs.size() <= 1 && y.m_limbs.size() <= 1) {
             u64 u = x.low_limb();
@@ -942,32 +954,35 @@ BigInt BigInt::gcd(const BigInt& a, const BigInt& b) {
                 u = v;
                 v = t;
             }
-            return BigInt(u, alloc);
+            return BigInt(u, out_alloc);
         }
-        BigInt q(alloc);
-        BigInt r(alloc);
-        div_mod(x, y, q, r);
+        BigInt q(salloc);
+        BigInt r(salloc);
+        div_mod_unchecked(x, y, q, r);
         x = keel::move(y);
         y = keel::move(r);
     }
-    return x;
+    return x.clone_to(out_alloc);
 }
 
-BigInt BigInt::gcd_ext(const BigInt& a, const BigInt& b, BigInt& x, BigInt& y) {
-    Allocator* alloc = pick_alloc(a, b);
+GcdExtResult BigInt::gcd_ext(const BigInt& a, const BigInt& b, Allocator* alloc) {
+    Allocator* out_alloc = alloc ? alloc : pick_alloc(a, b);
+    ArenaTemp scratch = get_scratch(out_alloc);
+    Allocator* salloc = scratch.allocator();
+
     const bool neg_a = a.m_negative;
     const bool neg_b = b.m_negative;
-    BigInt old_r = a.abs().clone(alloc);
-    BigInt r = b.abs().clone(alloc);
-    BigInt old_s(i64{1}, alloc);
-    BigInt s(i64{0}, alloc);
-    BigInt old_t(i64{0}, alloc);
-    BigInt t(i64{1}, alloc);
+    BigInt old_r = a.abs().clone_to(salloc);
+    BigInt r = b.abs().clone_to(salloc);
+    BigInt old_s(i64{1}, salloc);
+    BigInt s(i64{0}, salloc);
+    BigInt old_t(i64{0}, salloc);
+    BigInt t(i64{1}, salloc);
 
     while (!r.is_zero()) {
-        BigInt q(alloc);
-        BigInt rem(alloc);
-        div_mod(old_r, r, q, rem);
+        BigInt q(salloc);
+        BigInt rem(salloc);
+        div_mod_unchecked(old_r, r, q, rem);
         old_r = keel::move(r);
         r = keel::move(rem);
 
@@ -982,31 +997,33 @@ BigInt BigInt::gcd_ext(const BigInt& a, const BigInt& b, BigInt& x, BigInt& y) {
 
     if (neg_a) old_s = -old_s;
     if (neg_b) old_t = -old_t;
-    x = keel::move(old_s);
-    y = keel::move(old_t);
-    return old_r;
+    return GcdExtResult{old_r.clone_to(out_alloc), old_s.clone_to(out_alloc),
+                        old_t.clone_to(out_alloc)};
 }
 
-Result<BigInt> BigInt::inv_mod(const BigInt& a, const BigInt& m) {
+Result<BigInt> BigInt::inv_mod(const BigInt& a, const BigInt& m, Allocator* alloc) {
     if (m.is_zero() || m.is_negative()) return ErrorCode::InvalidArgument;
-    Allocator* alloc = pick_alloc(a, m);
-    if (m == BigInt(i64{1})) return BigInt(i64{0}, alloc);
-    BigInt x(alloc);
-    BigInt y(alloc);
-    const BigInt g = gcd_ext(mod_euclid(a, m), m, x, y);
-    if (g != BigInt(i64{1})) return ErrorCode::Singular;
-    return mod_euclid(x, m);
+    Allocator* out_alloc = alloc ? alloc : pick_alloc(a, m);
+    if (m == BigInt(i64{1})) return BigInt(i64{0}, out_alloc);
+    ArenaTemp scratch = get_scratch(out_alloc);
+    Allocator* salloc = scratch.allocator();
+    const GcdExtResult ext = gcd_ext(mod_euclid(a, m, salloc), m, salloc);
+    if (ext.g != BigInt(i64{1})) return ErrorCode::Singular;
+    const BigInt x_out = ext.x.clone_to(out_alloc);
+    return mod_euclid(x_out, m, out_alloc);
 }
 
-Result<BigInt> BigInt::pow_mod(const BigInt& base, const BigInt& exp, const BigInt& mod) {
+Result<BigInt> BigInt::pow_mod(const BigInt& base, const BigInt& exp, const BigInt& mod,
+                               Allocator* alloc) {
     if (mod.is_zero() || mod.is_negative()) return ErrorCode::InvalidArgument;
-    Allocator* alloc = base.allocator() ? base.allocator() : mod.allocator();
-    if (mod == BigInt(i64{1})) return BigInt(i64{0}, alloc);
+    Allocator* out_alloc = alloc ? alloc : (base.allocator() ? base.allocator() : mod.allocator());
+    if (mod == BigInt(i64{1})) return BigInt(i64{0}, out_alloc);
     if (exp.is_negative()) {
-        KEEL_TRY_ASSIGN(BigInt inv, inv_mod(base, mod));
-        return pow_mod_pos(inv, -exp, mod);
+        ArenaTemp scratch = get_scratch(out_alloc);
+        KEEL_TRY_ASSIGN(BigInt inv, inv_mod(base, mod, scratch.allocator()));
+        return pow_mod_pos(inv, -exp, mod, out_alloc);
     }
-    return pow_mod_pos(base, exp, mod);
+    return pow_mod_pos(base, exp, mod, out_alloc);
 }
 
 Result<i32> BigInt::jacobi(const BigInt& a, const BigInt& n) {
@@ -1045,20 +1062,25 @@ Result<i32> BigInt::jacobi(const BigInt& a, const BigInt& n) {
 
 BigInt BigInt::pow_u64(const BigInt& base, u64 exp, Allocator* alloc) {
     Allocator* out_alloc = alloc ? alloc : base.allocator();
-    BigInt result(i64{1}, out_alloc);
-    BigInt b = base.clone(out_alloc);
+    ArenaTemp scratch = get_scratch(out_alloc);
+    Allocator* salloc = scratch.allocator();
+    BigInt result(i64{1}, salloc);
+    BigInt b = base.clone_to(salloc);
     while (exp != 0) {
         if (exp & 1ULL) result = result * b;
         exp >>= 1;
         if (exp != 0) b = b * b;
     }
-    return result;
+    return result.clone_to(out_alloc);
 }
 
-BigInt BigInt::lcm(const BigInt& a, const BigInt& b) {
-    Allocator* alloc = pick_alloc(a, b);
-    if (a.is_zero() || b.is_zero()) return BigInt(alloc);
-    return (a.abs() / gcd(a, b)) * b.abs();
+BigInt BigInt::lcm(const BigInt& a, const BigInt& b, Allocator* alloc) {
+    Allocator* out_alloc = alloc ? alloc : pick_alloc(a, b);
+    if (a.is_zero() || b.is_zero()) return BigInt(out_alloc);
+    ArenaTemp scratch = get_scratch(out_alloc);
+    Allocator* salloc = scratch.allocator();
+    const BigInt g = gcd(a, b, salloc);
+    return ((a.abs().clone_to(salloc) / g) * b.abs().clone_to(salloc)).clone_to(out_alloc);
 }
 
 Result<BigInt> BigInt::isqrt(Allocator* alloc) const {
@@ -1073,12 +1095,12 @@ Result<BigInt> BigInt::isqrt(Allocator* alloc) const {
     for (;;) {
         BigInt q(salloc);
         BigInt r(salloc);
-        div_mod(*this, x, q, r);
+        div_mod_unchecked(*this, x, q, r);
         BigInt y = (x + q) >> 1;
         if (y >= x) break;
         x = keel::move(y);
     }
-    return x.clone(out_alloc);
+    return x.clone_to(out_alloc);
 }
 
 Result<BigInt> BigInt::sqrt_exact(Allocator* alloc) const {
@@ -1179,9 +1201,10 @@ BigInt BigInt::from_bytes_le(ByteRef bytes, Allocator* alloc) {
 }
 
 Array<u8> BigInt::to_bytes_be(usize min_len, Allocator* alloc) const {
+    Allocator* out_alloc = alloc ? alloc : allocator();
     const usize blen = byte_length();
     const usize out_len = blen > min_len ? blen : min_len;
-    Array<u8> out(out_len, u8{0}, alloc);
+    Array<u8> out(out_len, u8{0}, out_alloc);
     for (usize i = 0; i < blen; ++i) {
         out[out_len - 1 - i] = as<u8>((m_limbs[i / 8] >> ((i % 8) * 8)) & 0xFFULL);
     }
@@ -1189,9 +1212,10 @@ Array<u8> BigInt::to_bytes_be(usize min_len, Allocator* alloc) const {
 }
 
 Array<u8> BigInt::to_bytes_le(usize min_len, Allocator* alloc) const {
+    Allocator* out_alloc = alloc ? alloc : allocator();
     const usize blen = byte_length();
     const usize out_len = blen > min_len ? blen : min_len;
-    Array<u8> out(out_len, u8{0}, alloc);
+    Array<u8> out(out_len, u8{0}, out_alloc);
     for (usize i = 0; i < blen; ++i) {
         out[i] = as<u8>((m_limbs[i / 8] >> ((i % 8) * 8)) & 0xFFULL);
     }
@@ -1199,10 +1223,11 @@ Array<u8> BigInt::to_bytes_le(usize min_len, Allocator* alloc) const {
 }
 
 String BigInt::to_string(Allocator* alloc) const {
-    if (is_zero()) return String::from("0", alloc);
+    Allocator* out_alloc = alloc ? alloc : allocator();
+    if (is_zero()) return String::from("0", out_alloc);
     constexpr u32 kChunkBase = 1000000000u; // 10^9 < 2^32
 
-    ArenaTemp scratch = get_scratch(alloc);
+    ArenaTemp scratch = get_scratch(out_alloc);
     Allocator* salloc = scratch.allocator();
 
     Array<u32> chunks(salloc);
@@ -1213,7 +1238,7 @@ String BigInt::to_string(Allocator* alloc) const {
         chunks.push_back(rem);
         m = keel::move(q);
     }
-    String digits(alloc);
+    String digits(out_alloc);
     digits.reserve(chunks.size() * 9 + (m_negative ? 1 : 0));
     if (m_negative) digits.push_back('-');
     for (usize i = chunks.size(); i-- > 0;) {
@@ -1229,8 +1254,9 @@ String BigInt::to_string(Allocator* alloc) const {
 
 Result<String> BigInt::to_string_radix(i32 base, bool uppercase, Allocator* alloc) const {
     if (base < 2 || base > 36) return ErrorCode::InvalidArgument;
-    if (base == 10) return to_string(alloc);
-    if (is_zero()) return String::from("0", alloc);
+    Allocator* out_alloc = alloc ? alloc : allocator();
+    if (base == 10) return to_string(out_alloc);
+    if (is_zero()) return String::from("0", out_alloc);
 
     const char* alphabet = uppercase ? kDigitsUpper : kDigitsLower;
     const u32 ubase = as<u32>(base);
@@ -1241,7 +1267,7 @@ Result<String> BigInt::to_string_radix(i32 base, bool uppercase, Allocator* allo
         const u64 mask = (1ULL << bits_per_digit) - 1ULL;
         const usize total_bits = bit_length();
         const usize ndigits = (total_bits + bits_per_digit - 1) / bits_per_digit;
-        String out(alloc);
+        String out(out_alloc);
         out.reserve(ndigits + (m_negative ? 1 : 0));
         if (m_negative) out.push_back('-');
         for (usize d = ndigits; d-- > 0;) {
@@ -1264,7 +1290,7 @@ Result<String> BigInt::to_string_radix(i32 base, bool uppercase, Allocator* allo
         ++chunk_digits;
     }
 
-    ArenaTemp scratch = get_scratch(alloc);
+    ArenaTemp scratch = get_scratch(out_alloc);
     Allocator* salloc = scratch.allocator();
 
     Array<u32> chunks(salloc);
@@ -1275,7 +1301,7 @@ Result<String> BigInt::to_string_radix(i32 base, bool uppercase, Allocator* allo
         m = keel::move(q);
     }
 
-    String out(alloc);
+    String out(out_alloc);
     out.reserve(chunks.size() * chunk_digits + (m_negative ? 1 : 0));
     if (m_negative) out.push_back('-');
 
@@ -1300,9 +1326,11 @@ Result<String> BigInt::to_string_radix(i32 base, bool uppercase, Allocator* allo
 }
 
 String BigInt::to_hex(bool uppercase, bool prefix, Allocator* alloc) const {
-    if (!prefix) return to_string_radix(16, uppercase, alloc).value();
-    String mag = abs().to_string_radix(16, uppercase, alloc).value();
-    String out(alloc);
+    Allocator* out_alloc = alloc ? alloc : allocator();
+    if (!prefix) return to_string_radix(16, uppercase, out_alloc).value();
+    ArenaTemp scratch = get_scratch(out_alloc);
+    String mag = abs().to_string_radix(16, uppercase, scratch.allocator()).value();
+    String out(out_alloc);
     out.reserve(mag.size() + (m_negative ? 3 : 2));
     if (m_negative) out.push_back('-');
     out.append("0x");
@@ -1521,7 +1549,7 @@ Result<Array<PrimeFactor>> BigInt::factorize(const BigInt& n_in, Allocator* allo
                     break;
                 }
             }
-            if (!merged) out.push_back(PrimeFactor{m.clone(alloc), 1});
+            if (!merged) out.push_back(PrimeFactor{m.clone_to(alloc), 1});
             continue;
         }
         BigInt d(i64{1}, salloc);
