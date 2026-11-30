@@ -92,22 +92,22 @@ public:
     [[nodiscard]] Rational operator-() const;
     [[nodiscard]] Rational abs() const;
 
-    [[nodiscard]] friend Rational operator+(const Rational& a, const Rational& b);
-    [[nodiscard]] friend Rational operator-(const Rational& a, const Rational& b);
-    [[nodiscard]] friend Rational operator*(const Rational& a, const Rational& b);
-    [[nodiscard]] friend Rational operator/(const Rational& a, const Rational& b); // b != 0
+    friend Rational operator+(const Rational& a, const Rational& b);
+    friend Rational operator-(const Rational& a, const Rational& b);
+    friend Rational operator*(const Rational& a, const Rational& b);
+    friend Rational operator/(const Rational& a, const Rational& b); // b != 0
 
     Rational& operator+=(const Rational& o) { return *this = *this + o; }
     Rational& operator-=(const Rational& o) { return *this = *this - o; }
     Rational& operator*=(const Rational& o) { return *this = *this * o; }
     Rational& operator/=(const Rational& o) { return *this = *this / o; }
 
-    [[nodiscard]] friend bool operator==(const Rational& a, const Rational& b) noexcept;
-    [[nodiscard]] friend bool operator!=(const Rational& a, const Rational& b) noexcept;
-    [[nodiscard]] friend bool operator<(const Rational& a, const Rational& b);
-    [[nodiscard]] friend bool operator<=(const Rational& a, const Rational& b);
-    [[nodiscard]] friend bool operator>(const Rational& a, const Rational& b);
-    [[nodiscard]] friend bool operator>=(const Rational& a, const Rational& b);
+    friend bool operator==(const Rational& a, const Rational& b) noexcept;
+    friend bool operator!=(const Rational& a, const Rational& b) noexcept;
+    friend bool operator<(const Rational& a, const Rational& b);
+    friend bool operator<=(const Rational& a, const Rational& b);
+    friend bool operator>(const Rational& a, const Rational& b);
+    friend bool operator>=(const Rational& a, const Rational& b);
 
 private:
     void canonicalize();
@@ -115,5 +115,17 @@ private:
     BigInt m_num;
     BigInt m_den = BigInt(i64{1});
 };
+
+[[nodiscard]] Rational operator+(const Rational& a, const Rational& b);
+[[nodiscard]] Rational operator-(const Rational& a, const Rational& b);
+[[nodiscard]] Rational operator*(const Rational& a, const Rational& b);
+[[nodiscard]] Rational operator/(const Rational& a, const Rational& b);
+
+[[nodiscard]] bool operator==(const Rational& a, const Rational& b) noexcept;
+[[nodiscard]] bool operator!=(const Rational& a, const Rational& b) noexcept;
+[[nodiscard]] bool operator<(const Rational& a, const Rational& b);
+[[nodiscard]] bool operator<=(const Rational& a, const Rational& b);
+[[nodiscard]] bool operator>(const Rational& a, const Rational& b);
+[[nodiscard]] bool operator>=(const Rational& a, const Rational& b);
 
 } // namespace keel::bignum

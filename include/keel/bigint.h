@@ -115,15 +115,15 @@ public:
     [[nodiscard]] BigInt operator-() const;
     [[nodiscard]] BigInt operator~() const; // two's-complement NOT: -(x + 1)
 
-    [[nodiscard]] friend BigInt operator+(const BigInt& a, const BigInt& b);
-    [[nodiscard]] friend BigInt operator-(const BigInt& a, const BigInt& b);
-    [[nodiscard]] friend BigInt operator*(const BigInt& a, const BigInt& b);
-    [[nodiscard]] friend BigInt operator/(const BigInt& a, const BigInt& b);
-    [[nodiscard]] friend BigInt operator%(const BigInt& a, const BigInt& b);
+    friend BigInt operator+(const BigInt& a, const BigInt& b);
+    friend BigInt operator-(const BigInt& a, const BigInt& b);
+    friend BigInt operator*(const BigInt& a, const BigInt& b);
+    friend BigInt operator/(const BigInt& a, const BigInt& b);
+    friend BigInt operator%(const BigInt& a, const BigInt& b);
 
-    [[nodiscard]] friend BigInt operator&(const BigInt& a, const BigInt& b);
-    [[nodiscard]] friend BigInt operator|(const BigInt& a, const BigInt& b);
-    [[nodiscard]] friend BigInt operator^(const BigInt& a, const BigInt& b);
+    friend BigInt operator&(const BigInt& a, const BigInt& b);
+    friend BigInt operator|(const BigInt& a, const BigInt& b);
+    friend BigInt operator^(const BigInt& a, const BigInt& b);
 
     BigInt& operator+=(const BigInt& o) { return *this = *this + o; }
     BigInt& operator-=(const BigInt& o) { return *this = *this - o; }
@@ -137,12 +137,12 @@ public:
     BigInt& operator<<=(usize bits) { return *this = *this << bits; }
     BigInt& operator>>=(usize bits) { return *this = *this >> bits; }
 
-    [[nodiscard]] friend bool operator==(const BigInt& a, const BigInt& b) noexcept;
-    [[nodiscard]] friend bool operator!=(const BigInt& a, const BigInt& b) noexcept;
-    [[nodiscard]] friend bool operator<(const BigInt& a, const BigInt& b) noexcept;
-    [[nodiscard]] friend bool operator<=(const BigInt& a, const BigInt& b) noexcept;
-    [[nodiscard]] friend bool operator>(const BigInt& a, const BigInt& b) noexcept;
-    [[nodiscard]] friend bool operator>=(const BigInt& a, const BigInt& b) noexcept;
+    friend bool operator==(const BigInt& a, const BigInt& b) noexcept;
+    friend bool operator!=(const BigInt& a, const BigInt& b) noexcept;
+    friend bool operator<(const BigInt& a, const BigInt& b) noexcept;
+    friend bool operator<=(const BigInt& a, const BigInt& b) noexcept;
+    friend bool operator>(const BigInt& a, const BigInt& b) noexcept;
+    friend bool operator>=(const BigInt& a, const BigInt& b) noexcept;
 
     [[nodiscard]] BigInt operator<<(usize bits) const;
     [[nodiscard]] BigInt operator>>(usize bits) const; // floor semantics for negatives
@@ -404,6 +404,23 @@ private:
     LimbVec m_limbs;
     bool m_negative = false;
 };
+
+[[nodiscard]] BigInt operator+(const BigInt& a, const BigInt& b);
+[[nodiscard]] BigInt operator-(const BigInt& a, const BigInt& b);
+[[nodiscard]] BigInt operator*(const BigInt& a, const BigInt& b);
+[[nodiscard]] BigInt operator/(const BigInt& a, const BigInt& b);
+[[nodiscard]] BigInt operator%(const BigInt& a, const BigInt& b);
+
+[[nodiscard]] BigInt operator&(const BigInt& a, const BigInt& b);
+[[nodiscard]] BigInt operator|(const BigInt& a, const BigInt& b);
+[[nodiscard]] BigInt operator^(const BigInt& a, const BigInt& b);
+
+[[nodiscard]] bool operator==(const BigInt& a, const BigInt& b) noexcept;
+[[nodiscard]] bool operator!=(const BigInt& a, const BigInt& b) noexcept;
+[[nodiscard]] bool operator<(const BigInt& a, const BigInt& b) noexcept;
+[[nodiscard]] bool operator<=(const BigInt& a, const BigInt& b) noexcept;
+[[nodiscard]] bool operator>(const BigInt& a, const BigInt& b) noexcept;
+[[nodiscard]] bool operator>=(const BigInt& a, const BigInt& b) noexcept;
 
 struct DivModResult {
     BigInt q;
