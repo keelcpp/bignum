@@ -19,10 +19,14 @@ Result<Rational> Rational::from_f64_bits(f64 v, Allocator* alloc) {
     const i64 m = as<i64>(f * 9007199254740992.0);
     if (m == 0) return Rational(alloc); // +-0.0
     const i32 shift = e - 53;
+    ArenaTemp scratch = get_scratch(alloc);
+    Allocator* salloc = scratch.allocator();
     if (shift >= 0) {
-        return Rational(BigInt(m, alloc) << as<usize>(shift), BigInt(i64{1}, alloc));
+        Rational tmp(BigInt(m, salloc) << as<usize>(shift), BigInt(i64{1}, salloc));
+        return tmp.clone_to(alloc);
     }
-    return Rational(BigInt(m, alloc), BigInt(i64{1}, alloc) << as<usize>(-shift));
+    Rational tmp(BigInt(m, salloc), BigInt(i64{1}, salloc) << as<usize>(-shift));
+    return tmp.clone_to(alloc);
 }
 
 f64 Rational::to_f64() const {
@@ -93,10 +97,13 @@ Result<Rational> Rational::make(BigInt p, BigInt q) {
 }
 
 Rational Rational::clone(Allocator* alloc) const {
-    Allocator* out_alloc = alloc ? alloc : allocator();
-    Rational out(out_alloc);
-    out.m_num = m_num.clone(out_alloc);
-    out.m_den = m_den.clone(out_alloc);
+    return clone_to(alloc ? alloc : allocator());
+}
+
+Rational Rational::clone_to(Allocator* exact_alloc) const {
+    Rational out(exact_alloc);
+    out.m_num = m_num.clone_to(exact_alloc);
+    out.m_den = m_den.clone_to(exact_alloc);
     return out;
 }
 
@@ -247,11 +254,14 @@ Result<Rational> Rational::parse(StringRef s, Allocator* alloc) {
         KEEL_TRY_ASSIGN(BigInt v, BigInt::parse(s, alloc));
         return Rational(keel::move(v), BigInt(i64{1}, alloc));
     }
-    KEEL_TRY_ASSIGN(BigInt p, BigInt::parse(s.substr(0, slash), alloc));
-    KEEL_TRY_ASSIGN(BigInt q, BigInt::parse(s.substr(slash + 1), alloc));
+    ArenaTemp scratch = get_scratch(alloc);
+    Allocator* salloc = scratch.allocator();
+    KEEL_TRY_ASSIGN(BigInt p, BigInt::parse(s.substr(0, slash), salloc));
+    KEEL_TRY_ASSIGN(BigInt q, BigInt::parse(s.substr(slash + 1), salloc));
     if (q.is_negative()) return ErrorCode::InvalidArgument;
     if (q.is_zero()) return ErrorCode::Singular;
-    return Rational(keel::move(p), keel::move(q));
+    Rational tmp(keel::move(p), keel::move(q));
+    return tmp.clone_to(alloc);
 }
 
 Result<Rational> Rational::parse_decimal(StringRef s, Allocator* alloc) {
@@ -266,7 +276,8 @@ Result<Rational> Rational::parse_decimal(StringRef s, Allocator* alloc) {
     if (i >= s.size()) return ErrorCode::InvalidArgument;
 
     ArenaTemp scratch = get_scratch(alloc);
-    String digits(scratch.allocator());
+    Allocator* salloc = scratch.allocator();
+    String digits(salloc);
     digits.reserve(s.size());
     bool saw_dot = false;
     usize frac_digits = 0;
@@ -306,7 +317,7 @@ Result<Rational> Rational::parse_decimal(StringRef s, Allocator* alloc) {
         if (exp_neg) exp10 = -exp10;
     }
 
-    KEEL_TRY_ASSIGN(BigInt mant, BigInt::parse(digits, alloc));
+    KEEL_TRY_ASSIGN(BigInt mant, BigInt::parse(digits, salloc));
     if (mant.is_zero()) return Rational(alloc);
 
     if (frac_digits > as<usize>(kMaxDecimalExponent)) return ErrorCode::Overflow;
@@ -317,12 +328,14 @@ Result<Rational> Rational::parse_decimal(StringRef s, Allocator* alloc) {
 
     if (negative) mant = -mant;
     if (total_exp >= 0) {
-        return Rational(
-            mant * BigInt::pow_u64(BigInt(i64{10}, alloc), as<u64>(total_exp), alloc),
-            BigInt(i64{1}, alloc));
+        Rational tmp(
+            mant * BigInt::pow_u64(BigInt(i64{10}, salloc), as<u64>(total_exp), salloc),
+            BigInt(i64{1}, salloc));
+        return tmp.clone_to(alloc);
     }
-    return Rational(keel::move(mant),
-                    BigInt::pow_u64(BigInt(i64{10}, alloc), as<u64>(-total_exp), alloc));
+    Rational tmp(keel::move(mant),
+                 BigInt::pow_u64(BigInt(i64{10}, salloc), as<u64>(-total_exp), salloc));
+    return tmp.clone_to(alloc);
 }
 
 } // namespace keel::bignum

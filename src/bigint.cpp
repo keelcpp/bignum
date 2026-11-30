@@ -1009,8 +1009,7 @@ Result<BigInt> BigInt::inv_mod(const BigInt& a, const BigInt& m, Allocator* allo
     Allocator* salloc = scratch.allocator();
     const GcdExtResult ext = gcd_ext(mod_euclid(a, m, salloc), m, salloc);
     if (ext.g != BigInt(i64{1})) return ErrorCode::Singular;
-    const BigInt x_out = ext.x.clone_to(out_alloc);
-    return mod_euclid(x_out, m, out_alloc);
+    return mod_euclid(ext.x, m, salloc).clone_to(out_alloc);
 }
 
 Result<BigInt> BigInt::pow_mod(const BigInt& base, const BigInt& exp, const BigInt& mod,
@@ -1020,8 +1019,9 @@ Result<BigInt> BigInt::pow_mod(const BigInt& base, const BigInt& exp, const BigI
     if (mod == BigInt(i64{1})) return BigInt(i64{0}, out_alloc);
     if (exp.is_negative()) {
         ArenaTemp scratch = get_scratch(out_alloc);
-        KEEL_TRY_ASSIGN(BigInt inv, inv_mod(base, mod, scratch.allocator()));
-        return pow_mod_pos(inv, -exp, mod, out_alloc);
+        Allocator* salloc = scratch.allocator();
+        KEEL_TRY_ASSIGN(BigInt inv, inv_mod(base, mod, salloc));
+        return pow_mod_pos(inv, -exp, mod, salloc).clone_to(out_alloc);
     }
     return pow_mod_pos(base, exp, mod, out_alloc);
 }
@@ -1243,7 +1243,7 @@ String BigInt::to_string(Allocator* alloc) const {
     if (m_negative) digits.push_back('-');
     for (usize i = chunks.size(); i-- > 0;) {
         char buf[16];
-        const usize n = keel::format_u64(buf, sizeof(buf), as<u64>(chunks[i]));
+        const usize n = keel::format_u64(as<u64>(chunks[i]), buf, sizeof(buf));
         if (i + 1 < chunks.size() && n < 9) {
             for (usize z = 0; z < 9 - n; ++z) digits.push_back('0');
         }
@@ -1353,7 +1353,9 @@ Result<BigInt> BigInt::parse(StringRef s, Allocator* alloc) {
     usize lead = ndigits % 19;
     if (lead == 0) lead = 19;
 
-    BigInt v(alloc);
+    ArenaTemp scratch = get_scratch(alloc);
+    Allocator* salloc = scratch.allocator();
+    BigInt v(salloc);
     usize pos = i;
     while (pos < s.size()) {
         const usize len = (pos == i) ? lead : 19;
@@ -1361,12 +1363,12 @@ Result<BigInt> BigInt::parse(StringRef s, Allocator* alloc) {
         for (usize k = 0; k < len; ++k) {
             c = c * 10ULL + as<u64>(s[pos + k] - '0');
         }
-        v = v * BigInt(kPow10[len], alloc) + BigInt(c, alloc);
+        v = v * BigInt(kPow10[len], salloc) + BigInt(c, salloc);
         pos += len;
     }
     v.m_negative = negative;
     v.normalize();
-    return v;
+    return v.clone_to(alloc);
 }
 
 Result<BigInt> BigInt::parse_radix(StringRef s, i32 base, Allocator* alloc) {
@@ -1397,7 +1399,9 @@ Result<BigInt> BigInt::parse_radix(StringRef s, i32 base, Allocator* alloc) {
     usize lead = ndigits % chunk_max;
     if (lead == 0) lead = chunk_max;
 
-    BigInt v(alloc);
+    ArenaTemp scratch = get_scratch(alloc);
+    Allocator* salloc = scratch.allocator();
+    BigInt v(salloc);
     usize pos = i;
     while (pos < s.size()) {
         const usize len = (pos == i) ? lead : chunk_max;
@@ -1407,12 +1411,12 @@ Result<BigInt> BigInt::parse_radix(StringRef s, i32 base, Allocator* alloc) {
             c = c * ubase + as<u64>(decode_digit(s[pos + k]));
             p *= ubase;
         }
-        v = v * BigInt(p, alloc) + BigInt(c, alloc);
+        v = v * BigInt(p, salloc) + BigInt(c, salloc);
         pos += len;
     }
     v.m_negative = negative;
     v.normalize();
-    return v;
+    return v.clone_to(alloc);
 }
 
 Result<BigInt> BigInt::parse_hex(StringRef s, Allocator* alloc) {
@@ -1474,8 +1478,9 @@ Result<BigInt> BigInt::random_below(const BigInt& upper, Allocator* alloc) {
     if (upper == BigInt(i64{1})) return BigInt(out_alloc);
     const usize bits = (upper - BigInt(i64{1})).bit_length();
     for (;;) {
-        KEEL_TRY_ASSIGN(BigInt cand, random_bits(bits, out_alloc));
-        if (cand < upper) return cand;
+        ArenaTemp iter_scratch = get_scratch(out_alloc);
+        KEEL_TRY_ASSIGN(BigInt cand, random_bits(bits, iter_scratch.allocator()));
+        if (cand < upper) return cand.clone_to(out_alloc);
     }
 }
 
@@ -1494,14 +1499,15 @@ Result<BigInt> BigInt::random_prime(usize bits, Allocator* alloc) {
     };
 
     for (;;) {
-        KEEL_TRY_ASSIGN(BigInt cand, random_bits(bits, alloc));
+        ArenaTemp iter_scratch = get_scratch(alloc);
+        KEEL_TRY_ASSIGN(BigInt cand, random_bits(bits, iter_scratch.allocator()));
         cand.set_bit(bits - 1);
         cand.set_bit(0);
 
         bool composite = false;
         for (u32 p : kSmallPrimes) {
             if (cand.m_limbs.size() == 1 && cand.m_limbs[0] == as<u64>(p)) {
-                return cand;
+                return cand.clone_to(alloc);
             }
             if (mod_u32_mag(cand, p) == 0u) {
                 composite = true;
@@ -1509,7 +1515,7 @@ Result<BigInt> BigInt::random_prime(usize bits, Allocator* alloc) {
             }
         }
         if (composite) continue;
-        if (is_prime(cand)) return cand;
+        if (is_prime(cand)) return cand.clone_to(alloc);
     }
 }
 

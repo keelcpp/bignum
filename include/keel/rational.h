@@ -45,6 +45,7 @@ public:
 
     [[nodiscard]] Allocator* allocator() const noexcept { return m_num.allocator(); }
     [[nodiscard]] Rational clone(Allocator* alloc = nullptr) const;
+    [[nodiscard]] Rational clone_to(Allocator* exact_alloc) const;
 
     // Strict parse: "<bigint>" or "<signed bigint>/<unsigned bigint>".
     // Denominator zero or malformed input returns InvalidArgument / Singular.
@@ -65,8 +66,8 @@ public:
     [[nodiscard]] bool is_zero() const noexcept { return m_num.is_zero(); }
     [[nodiscard]] bool is_integer() const noexcept { return m_den == BigInt(i64{1}); }
     [[nodiscard]] i32 signum() const noexcept { return m_num.signum(); }
-    [[nodiscard]] const BigInt& num() const noexcept { return m_num; }
-    [[nodiscard]] const BigInt& den() const noexcept { return m_den; }
+    [[nodiscard]] const BigInt& num() const noexcept KEEL_LIFETIMEBOUND { return m_num; }
+    [[nodiscard]] const BigInt& den() const noexcept KEEL_LIFETIMEBOUND { return m_den; }
 
     [[nodiscard]] BigInt floor() const;
     [[nodiscard]] BigInt ceil() const;

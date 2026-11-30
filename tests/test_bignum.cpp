@@ -778,7 +778,7 @@ keel::i32 run_batch_file(keel::StringRef path) {
                 line_out.push_back('^');
                 char ebuf[16];
                 const keel::usize en =
-                    keel::format_i64(ebuf, sizeof(ebuf), keel::as<keel::i64>(fac[i].exponent));
+                    keel::format_i64(keel::as<keel::i64>(fac[i].exponent), ebuf, sizeof(ebuf));
                 line_out.append(keel::StringRef(ebuf, en));
             }
             keel::println("{}", line_out.empty() ? keel::StringRef("1") : line_out.as_ref());
