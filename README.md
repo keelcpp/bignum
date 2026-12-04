@@ -11,7 +11,7 @@ Arbitrary-precision signed integer (`keel::bignum::BigInt`) and canonical exact 
 ## Features
 
 - **`keel::bignum::BigInt`** (`<keel/bigint.h>`):
-  - Signed-magnitude base-$2^{64}$ representation with 2-limb (128-bit) Small Buffer Optimization (SBO) inline on the stack.
+  - Signed-magnitude base $2^{64}$ representation with 2-limb (128-bit) Small Buffer Optimization (SBO) inline on the stack.
   - Arithmetic (`+`, `-`, `*` with Karatsuba above 2048 bits, `/`, `%`), alias-safe Knuth Algorithm D multi-limb division (`div_mod`), `gcd`, `lcm`, `pow_u64`.
   - Modular arithmetic & number theory: `mod_euclid`, `gcd_ext`, `inv_mod`, 4-bit windowed `pow_mod` (including negative exponents), `jacobi`, `isqrt`, `sqrt_exact`.
   - Infinite two's-complement bitwise operations (`~`, `&`, `|`, `^`, `<<`, `>>`, `test_bit`, `set_bit`, `clear_bit`, `flip_bit`, `trailing_zeros`, `popcount`) matching Python `int` semantics.
